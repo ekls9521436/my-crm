@@ -241,7 +241,7 @@
     const COMM_STATUSES = ['重點經營(可投信)', '定期拜訪', '已建立管理室關係', '一般社區', '暫緩'];
     const SHIFTS = ['24H保全', '日／夜班', '僅日班', '無管理員'];
     const MAIL_DROPS = ['可投信', '需經管理室', '不可投信'];
-    const MANUAL_ROLES = ['屋主', '買方', '同業／配案', '社區窗口', '專業夥伴', '介紹人／親友'];
+    const MANUAL_ROLES = ['屋主', '買方', '同業配案', '社區窗口', '專業夥伴', '介紹人／親友'];
     const CONTACT_PERMISSIONS = ['正常聯絡', '暫停聯繫', '明確拒聯'];
     const PREFERRED_CHANNELS = ['LINE優先', '電話', '簡訊', '僅寄信', '面訪'];
     const CARE_TIERS = ['VIP核心', '重點經營', '一般人脈', '無定期關懷'];
@@ -475,7 +475,7 @@
             lineStatus: '已加好友',
             email: '',
             mailAddress: '',
-            manualRoles: ['同業／配案'],
+            manualRoles: ['同業配案'],
             companyTitle: '友好加盟店・業務主任',
             contactPermission: '正常聯絡',
             preferredChannel: 'LINE優先',
@@ -1949,7 +1949,7 @@ function doPost(e) {
       const roles = new Set();
       if (db.houses.some((h) => (h.owners || []).some((o) => o.contactId === contactId))) roles.add('屋主');
       if (db.buyerDemands.some((d) => d.buyerContactId === contactId)) roles.add('買方');
-      if (db.listings.some((l) => l.sourceRefId === contactId) || db.buyerDemands.some((d) => d.partnerContactId === contactId)) roles.add('同業／配案');
+      if (db.listings.some((l) => l.sourceRefId === contactId) || db.buyerDemands.some((d) => d.partnerContactId === contactId)) roles.add('同業配案');
       if (db.communities.some((c) => (c.contactIds || []).includes(contactId))) roles.add('社區窗口');
       if (db.contacts.some((c) => c.referredByContactId === contactId)) roles.add('介紹人／親友');
       return [...roles];
@@ -3169,7 +3169,7 @@ function doPost(e) {
         <div class="space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex gap-1.5 overflow-x-auto no-scrollbar">
-              ${['全部', 'VIP核心', '屋主', '買方', '同業／配案', '社區窗口', '勿擾拒聯'].map((f) => `
+              ${['全部', 'VIP核心', '屋主', '買方', '同業配案', '社區窗口', '勿擾拒聯'].map((f) => `
                 <button data-act="rel-filter" data-val="${f}" class="px-2.5 py-1 rounded-full text-xs font-semibold shrink-0 ${ui.relFilter === f ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${f}</button>
               `).join('')}
             </div>
