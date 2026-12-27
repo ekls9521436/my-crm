@@ -7326,6 +7326,148 @@ function doPost(e) {
       renderSnapList();
     }
 
+    function openDataCalibrationModal() {
+      openModal(`
+        <div class="space-y-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <button type="button" id="dc-back" class="px-2 py-1 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] shrink-0">← 返回</button>
+              <h3 class="font-bold text-base truncate">🛠 資料校正</h3>
+            </div>
+            <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+          </div>
+          <div class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            可單獨執行任一項校正，或點選下方「⚡ 全部執行」依序完成全部健檢與歸類（執行後自動本機存檔並觸發雲端同步）。
+          </div>
+
+          <div class="space-y-2">
+            <button type="button" id="dc-fix-personal" class="w-full text-left p-3 rounded-xl border border-primary-soft tint-success hover:border-[var(--primary)] transition space-y-0.5">
+              <div class="text-xs font-bold text-[var(--foreground)]">✨ 校正既有個人案（佳麒）</div>
+              <div class="text-[11px] text-[var(--muted-foreground)]">將備註／承辦含「佳麒／林佳麒」且目前為公司案的庫存批次歸類為個人案</div>
+            </button>
+
+            <button type="button" id="dc-backfill-comm" class="w-full text-left p-3 rounded-xl border border-primary-soft bg-[var(--card)] hover:bg-[var(--primary-light)] transition space-y-0.5">
+              <div class="text-xs font-bold text-[var(--primary)]">🏢 從既有備註回填所屬社區</div>
+              <div class="text-[11px] text-[var(--muted-foreground)]">依雙重條件（明確社區同名＋地址相似度 ≥70%，空白不歸類）為未歸屬房屋補上社區</div>
+            </button>
+
+            <button type="button" id="dc-repair-ids" class="w-full text-left p-3 rounded-xl border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] transition space-y-0.5">
+              <div class="text-xs font-bold text-[var(--foreground)]">🔧 檢查並修復重複 ID（12 表）</div>
+              <div class="text-[11px] text-[var(--muted-foreground)]">掃描全部 12 張資料表，自動修復重複或空白 ID 並驗證結構完整性</div>
+            </button>
+
+            <button type="button" id="dc-run-all" class="w-full text-left p-3 rounded-xl btn-primary space-y-0.5">
+              <div class="text-xs font-bold">⚡ 全部執行（依序完成三項校正）</div>
+              <div class="text-[11px] opacity-90">依序執行：1. 修復重複 ID → 2. 校正既有個人案 → 3. 從既有備註回填所屬社區</div>
+            </button>
+          </div>
+
+          <div id="dc-result" class="hidden text-xs p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2"></div>
+        </div>
+      `);
+
+      const resEl = document.getElementById('dc-result');
+      document.getElementById('m-close').onclick = closeModal;
+      document.getElementById('dc-back').onclick = openDataModal;
+
+      document.getElementById('dc-fix-personal').onclick = () => {
+        const r = correctExistingPersonalListings();
+        resEl.classList.remove('hidden');
+        if (r.count > 0) {
+          resEl.className = 'text-xs p-3 rounded-xl tint-success border border-primary-soft font-semibold space-y-1';
+          resEl.textContent = `✓ 已將 ${r.count} 筆承辦含佳麒／林佳麒的案件批次校正為「個人」案，並已存檔上雲。`;
+          persist(`✨ 已校正 ${r.count} 筆既有個人案（佳麒）`);
+          render();
+        } else {
+          resEl.className = 'text-xs p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]';
+          resEl.textContent = '目前無需校正（系統內含佳麒／林佳麒的案件皆已為個人案）。';
+        }
+      };
+
+      document.getElementById('dc-backfill-comm').onclick = () => {
+        const r = backfillCommunitiesFromNotes();
+        resEl.classList.remove('hidden');
+        if (r.linkedHouses > 0 || r.createdCommunities > 0) {
+          resEl.className = 'text-xs p-3 rounded-xl tint-success border border-primary-soft font-semibold space-y-1';
+          resEl.textContent = `✓ 已完成雙重比對回填（社區同名＋地址相似度 ≥70%，空白社區不自動歸類）：新建 ${r.createdCommunities} 個社區，為 ${r.linkedHouses} 筆房屋補上「所屬社區」。`;
+          persist(`🏢 已回填 ${r.linkedHouses} 筆房屋的所屬社區（新建 ${r.createdCommunities} 個社區）`);
+          render();
+        } else {
+          resEl.className = 'text-xs p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]';
+          resEl.textContent = '目前無可回填的社區（僅針對具備明確社區名稱且地址相似度 ≥70% 的未歸屬房屋進行比對）。';
+        }
+      };
+
+      document.getElementById('dc-repair-ids').onclick = () => {
+        const rep = repairDuplicateIds(db);
+        resEl.classList.remove('hidden');
+        if (rep.count === 0 && rep.validAfter) {
+          resEl.className = 'text-xs p-3 rounded-xl tint-success border border-primary-soft font-semibold';
+          resEl.textContent = '✓ 健檢通過！全部 12 張資料表均無重複或空白 ID。';
+        } else if (rep.validAfter) {
+          persist(`🛠 已修復 ${rep.count} 筆重複 ID`, { skipCloud: true });
+          render();
+          resEl.className = 'text-xs p-3 rounded-xl tint-success border border-primary-soft space-y-2';
+          resEl.innerHTML = `
+            <div class="font-bold">✓ 已自動修復 ${rep.count} 筆重複 ID（${rep.repaired.slice(0, 3).map((x) => `${esc(x.table)}:${esc(x.oldId)}→${esc(x.newId)}`).join('、')}${rep.count > 3 ? '...' : ''}）！</div>
+            ${isCloudConfigured() ? `<button type="button" id="btn-push-after-repair" class="w-full py-1.5 rounded-lg text-xs font-bold btn-primary">⬆ 立即將修復後乾淨資料覆蓋同步至 Google 硬碟</button>` : ''}
+          `;
+          const pBtn = document.getElementById('btn-push-after-repair');
+          if (pBtn) pBtn.onclick = async () => { await cloudPush({ force: true, silent: false }); };
+        } else {
+          resEl.className = 'text-xs p-3 rounded-xl tint-error border border-error-soft';
+          resEl.textContent = `已修復 ${rep.count} 筆重複 ID，但仍有結構異常：${(rep.errorsAfter || [])[0] || ''}`;
+        }
+      };
+
+      document.getElementById('dc-run-all').onclick = () => {
+        // 嚴格依序執行：1. 修復重複 ID → 2. 校正既有個人案 → 3. 從既有備註回填所屬社區
+        const rep = repairDuplicateIds(db);
+        const pers = correctExistingPersonalListings();
+        const comm = backfillCommunitiesFromNotes();
+
+        const hasAnyChange = rep.count > 0 || pers.count > 0 || comm.linkedHouses > 0 || comm.createdCommunities > 0;
+        const step1Text = rep.validAfter
+          ? (rep.count > 0 ? `已修復 ${rep.count} 筆重複／空白 ID（結構驗證通過）` : '0 筆異常（12 表健檢通過）')
+          : `已修復 ${rep.count} 筆，但仍有結構異常：${(rep.errorsAfter || [])[0] || ''}`;
+        const step2Text = pers.count > 0
+          ? `已校正 ${pers.count} 筆為「個人」案`
+          : '0 筆需校正（均已歸類為個人案）';
+        const step3Text = (comm.linkedHouses > 0 || comm.createdCommunities > 0)
+          ? `已為 ${comm.linkedHouses} 筆房屋補上所屬社區（新建 ${comm.createdCommunities} 個社區）`
+          : '0 筆需回填（無待補之符合雙重條件房屋）';
+
+        if (hasAnyChange) {
+          persist(
+            `⚡ 資料校正完成：修復 ID ${rep.count} 筆、個人案 ${pers.count} 筆、社區回填 ${comm.linkedHouses} 筆`,
+            { skipCloud: !rep.validAfter }
+          );
+          render();
+        } else {
+          persist('⚡ 資料校正完成：全部資料均正常無需異動');
+          render();
+        }
+
+        resEl.classList.remove('hidden');
+        resEl.className = rep.validAfter
+          ? 'text-xs p-3 rounded-xl tint-success border border-primary-soft space-y-2'
+          : 'text-xs p-3 rounded-xl tint-warning border border-warning-soft space-y-2';
+        resEl.innerHTML = `
+          <div class="font-bold text-[var(--foreground)]">⚡ 全部資料校正已完成（共處理 3 項）</div>
+          <ul class="space-y-1 text-[var(--foreground)]">
+            <li><b>1. 🔧 修復重複 ID：</b>${esc(step1Text)}</li>
+            <li><b>2. ✨ 校正個人案（佳麒）：</b>${esc(step2Text)}</li>
+            <li><b>3. 🏢 回填所屬社區：</b>${esc(step3Text)}</li>
+          </ul>
+          ${(rep.count > 0 && rep.validAfter && isCloudConfigured())
+            ? `<button type="button" id="btn-push-after-repair-all" class="w-full py-1.5 rounded-lg text-xs font-bold btn-primary">⬆ 立即將修復後乾淨資料覆蓋同步至 Google 硬碟</button>`
+            : ''}
+        `;
+        const pBtnAll = document.getElementById('btn-push-after-repair-all');
+        if (pBtnAll) pBtnAll.onclick = async () => { await cloudPush({ force: true, silent: false }); };
+      };
+    }
+
     function openDataModal() {
       const configured = isCloudConfigured();
       openModal(`
@@ -7394,16 +7536,8 @@ function doPost(e) {
               <button type="button" id="btn-open-master-sync-in-cloud" class="py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">
                 📥 從共用總表同步
               </button>
-              <button type="button" id="btn-fix-personal-in-cloud" class="py-2.5 rounded-xl text-xs font-bold tint-success border border-primary-soft hover:bg-[var(--accent)] hover:text-white">
-                ✨ 校正既有個人案（佳麒）
-              </button>
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-              <button type="button" id="btn-backfill-comm-in-cloud" class="py-2 rounded-xl text-xs font-bold border border-primary-soft bg-[var(--card)] text-[var(--primary)] hover:bg-[var(--primary-light)]">
-                🏢 從既有備註回填所屬社區
-              </button>
-              <button type="button" id="btn-repair-ids" class="py-2 rounded-xl text-xs font-bold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-[var(--foreground)]">
-                🛠 檢查並修復重複 ID（12 表）
+              <button type="button" id="btn-data-calibration" class="py-2.5 rounded-xl text-xs font-bold tint-success border border-primary-soft hover:bg-[var(--accent)] hover:text-white">
+                🛠 資料校正
               </button>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -7577,53 +7711,9 @@ function doPost(e) {
         syncCfgFromInputs();
         openMasterExcelSyncModal();
       };
-      document.getElementById('btn-fix-personal-in-cloud').onclick = () => {
-        const r = correctExistingPersonalListings();
-        testMsgEl.classList.remove('hidden');
-        if (r.count > 0) {
-          testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft font-semibold';
-          testMsgEl.textContent = `✓ 已將 ${r.count} 筆承辦含佳麒／林佳麒的案件批次校正為「個人」案，並已存檔上雲。`;
-          persist(`✨ 已校正 ${r.count} 筆既有個人案（佳麒）`);
-          render();
-        } else {
-          testMsgEl.className = 'text-xs p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]';
-          testMsgEl.textContent = '目前無需校正（系統內含佳麒／林佳麒的案件皆已為個人案）。';
-        }
-      };
-      document.getElementById('btn-backfill-comm-in-cloud').onclick = () => {
-        const r = backfillCommunitiesFromNotes();
-        testMsgEl.classList.remove('hidden');
-        if (r.linkedHouses > 0 || r.createdCommunities > 0) {
-          testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft font-semibold';
-          testMsgEl.textContent = `✓ 已完成雙重比對回填（社區同名＋地址相似度 ≥70%，空白社區不自動歸類）：新建 ${r.createdCommunities} 個社區，為 ${r.linkedHouses} 筆房屋補上「所屬社區」。`;
-          persist(`🏢 已回填 ${r.linkedHouses} 筆房屋的所屬社區（新建 ${r.createdCommunities} 個社區）`);
-          render();
-        } else {
-          testMsgEl.className = 'text-xs p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]';
-          testMsgEl.textContent = '目前無可回填的社區（僅針對具備明確社區名稱且地址相似度 ≥70% 的未歸屬房屋進行比對）。';
-        }
-      };
-      document.getElementById('btn-repair-ids').onclick = () => {
+      document.getElementById('btn-data-calibration').onclick = () => {
         syncCfgFromInputs();
-        const rep = repairDuplicateIds(db);
-        testMsgEl.classList.remove('hidden');
-        if (rep.count === 0 && rep.validAfter) {
-          testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft font-semibold';
-          testMsgEl.textContent = '✓ 健檢通過！全部 12 張資料表均無重複或空白 ID。';
-        } else if (rep.validAfter) {
-          persist(`🛠 已修復 ${rep.count} 筆重複 ID`, { skipCloud: true });
-          render();
-          testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft space-y-2';
-          testMsgEl.innerHTML = `
-            <div class="font-bold">✓ 已自動修復 ${rep.count} 筆重複 ID（${rep.repaired.slice(0, 3).map((x) => `${esc(x.table)}:${esc(x.oldId)}→${esc(x.newId)}`).join('、')}${rep.count > 3 ? '...' : ''}）！</div>
-            ${isCloudConfigured() ? `<button type="button" id="btn-push-after-repair" class="w-full py-1.5 rounded-lg text-xs font-bold btn-primary">⬆ 立即將修復後乾淨資料覆蓋同步至 Google 硬碟</button>` : ''}
-          `;
-          const pBtn = document.getElementById('btn-push-after-repair');
-          if (pBtn) pBtn.onclick = async () => { await cloudPush({ force: true, silent: false }); };
-        } else {
-          testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-error border border-error-soft';
-          testMsgEl.textContent = `已修復 ${rep.count} 筆重複 ID，但仍有結構異常：${(rep.errorsAfter || [])[0] || ''}`;
-        }
+        openDataCalibrationModal();
       };
 
       document.getElementById('btn-export').onclick = () => {
