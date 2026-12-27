@@ -4055,7 +4055,7 @@ function doPost(e) {
                     <!-- Automated vs Self-Selectable Identity Role Badges -->
                     <div class="space-y-1.5 text-xs">
                       <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="text-[var(--muted-foreground)] shrink-0">系統自動身份（有關聯即發亮）：</span>
+                        <span class="text-[var(--muted-foreground)] shrink-0">系統身份：</span>
                         ${AUTO_ROLES.map((role) => {
                           const isLit = dRoles.includes(role);
                           const cls = isLit
@@ -4065,7 +4065,7 @@ function doPost(e) {
                         }).join('')}
                       </div>
                       <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="text-[var(--muted-foreground)] shrink-0">自選身份（點選切換）：</span>
+                        <span class="text-[var(--muted-foreground)] shrink-0">其他身份：</span>
                         ${SELF_SELECT_ROLES.map((role) => {
                           const isDerived = dRoles.includes(role);
                           const isManual = (sel.manualRoles || []).includes(role);
@@ -4106,7 +4106,7 @@ function doPost(e) {
                       <button data-act="add-contact-phone" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增電話</button>
                     </div>
                     ${(sel.phones || []).length === 0 ? `
-                      <div class="text-xs text-[var(--muted-foreground)]">尚未登錄電話，點右上角「＋ 新增電話」可加入手機、公司市話、分機或家人電話。</div>
+                      <div class="text-xs text-[var(--muted-foreground)]">尚未登錄電話，點右上角「＋ 新增電話」。</div>
                     ` : `
                       <div class="space-y-2">
                         ${sel.phones.map((ph, idx) => {
@@ -4161,14 +4161,14 @@ function doPost(e) {
                       <button data-act="add-special-date" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增日期</button>
                     </div>
                     ${(sel.specialDates || []).length === 0 ? `
-                      <div class="text-xs text-[var(--muted-foreground)]">尚未設定日期，點右上角「＋ 新增日期」即可透過日曆點選並填寫備註（如：本人生日、配偶生日、結婚紀念日、交屋週年）。</div>
+                      <div class="text-xs text-[var(--muted-foreground)]">尚未設定日期，點右上角「＋ 新增日期」。</div>
                     ` : `
                       <div class="space-y-2">
                         ${sel.specialDates.map((sd, idx) => `
                           <div class="flex flex-col sm:flex-row sm:items-center gap-1.5">
                             <input data-sdate-field="date" data-cid="${sel.id}" data-idx="${idx}" type="date" value="${esc(sd.date || '')}" class="w-full sm:w-40 shrink-0 bg-[var(--card)]" />
                             <div class="flex items-center gap-1.5 flex-1 min-w-0">
-                              <input data-sdate-field="note" data-cid="${sel.id}" data-idx="${idx}" type="text" value="${esc(sd.note || '')}" placeholder="備註（例：本人生日、結婚紀念日、交屋週年）" class="flex-1 min-w-0 bg-[var(--card)]" />
+                              <input data-sdate-field="note" data-cid="${sel.id}" data-idx="${idx}" type="text" value="${esc(sd.note || '')}" placeholder="備註（例：生日、紀念日...等）" class="flex-1 min-w-0 bg-[var(--card)]" />
                               <button data-act="rm-special-date" data-cid="${sel.id}" data-idx="${idx}" class="px-2.5 py-1.5 rounded-[10px] text-xs font-semibold btn-danger-outline shrink-0" title="刪除此日期">✕</button>
                             </div>
                           </div>
@@ -4268,7 +4268,7 @@ function doPost(e) {
 
       return `
         <div class="pt-3 border-t border-[var(--card-border)] space-y-2">
-          <div class="font-bold text-xs">統一互動時間軸 ActivityLog（${logs.length}・Append-only）</div>
+          <div class="font-bold text-xs">互動時間軸（${logs.length}・Append-only）</div>
           ${logs.length === 0 ? `<div class="text-xs text-[var(--muted-foreground)]">尚無互動紀錄。</div>` : logs.map((l) => {
             const linkedContacts = (l.contactIds || []).map((cid) => getContact(cid)).filter(Boolean);
             const viewerLabel = String(l.viewerLabel || '').trim();
@@ -4827,7 +4827,7 @@ function doPost(e) {
             <div id="ql-contact-picker"></div>
           </div>
           <label class="text-xs space-y-1 block">
-            <span>看房／往來對象姓名或線索（選填・免先建檔）</span>
+            <span>看房／往來對象姓名或線索（選填）</span>
             <input id="ql-viewer" type="text" placeholder="例：王先生／住南京東路、09xx-xxx-xxx（尚未建檔時先記線索，事後可按＋補客戶）" />
           </label>
           <div class="space-y-1">
@@ -6269,15 +6269,15 @@ function doPost(e) {
             ${mode === 'new' ? `
               <form id="f-new-dev-fresh" class="space-y-3">
                 <div class="text-xs text-[var(--muted-foreground)]">
-                  開發為從無到有建立未接回案源：以<b>門牌地址</b>為主快速留存線索，系統將同步建立一筆新的<b>房屋主檔</b>與<b>開發追蹤單</b>（不會混入在售庫存，也不強制建立人脈）。
+                  以<b>門牌地址</b>為主快速留存線索，系統將同步建立一筆新的<b>房屋主檔</b>與<b>開發追蹤單</b>。
                 </div>
                 <div class="grid grid-cols-2 gap-2.5">
                   <label class="text-xs space-y-1 block"><span>縣市</span><input id="ndv-city" type="text" value="台北市" required /></label>
                   <label class="text-xs space-y-1 block"><span>行政區</span><input id="ndv-dist" type="text" value="中山區" required /></label>
-                  <label class="text-xs space-y-1 block col-span-2"><span>門牌地址（含樓層／戶別・必填）</span><input id="ndv-addr" type="text" placeholder="例：建國北路二段107號3樓之1" required /></label>
+                  <label class="text-xs space-y-1 block col-span-2"><span>門牌地址（含樓層／戶別・必填）</span><input id="ndv-addr" type="text" placeholder="例：建國北路二段107號" required /></label>
                   <label class="text-xs space-y-1 block col-span-2"><span>物件案名／標題（選填）</span><input id="ndv-title" type="text" placeholder="留空則自動以地址顯示，簽回上架前再命名" /></label>
                   <label class="text-xs space-y-1 block col-span-2"><span>所屬社區名稱（選填・需與地址相似度 ≥70% 才會建議歸類）</span><input id="ndv-comm-name" type="text" placeholder="例：興安華城（空白不自動歸入其他社區）" /></label>
-                  <label class="text-xs space-y-1 block col-span-2"><span>屋主姓名／稱呼（選填・謄本或鄰居線索）</span><input id="ndv-owner-name" type="text" placeholder="例：陳大明／王太太（免先建立人脈）" /></label>
+                  <label class="text-xs space-y-1 block col-span-2"><span>屋主姓名／稱呼（選填・謄本或鄰居線索）</span><input id="ndv-owner-name" type="text" placeholder="例：陳大明／王太太" /></label>
                   <label class="text-xs space-y-1 block col-span-2"><span>房東戶籍地／通訊地址（選填・寄開發信自動帶入）</span><input id="ndv-owner-mail" type="text" placeholder="例：台北市中正區南海路2巷..." /></label>
                   <div class="col-span-2 space-y-1.5">
                     <div class="flex items-center justify-between gap-2">
@@ -7347,18 +7347,18 @@ function doPost(e) {
               <span class="px-2 py-0.5 rounded-full text-xs font-bold ${configured ? 'tint-success' : 'tint-muted'}">${configured ? '已設定雲端' : '尚未連線'}</span>
             </div>
             <div class="text-xs text-[var(--muted-foreground)] leading-relaxed">
-              ① <b>即時雲端資料庫</b>：每次修改自動同步到你自己 Google 硬碟的 <code>C.C.LIN_CRM_LIVE.json</code>（含跨裝置防覆蓋保護）。<br/>
-              ② <b>永久鎖檔快照＋每週自動備份</b>：支援自訂命名與 🔒 永久鎖檔（不受 24 份清理上限影響），隨時可一鍵從雲端選取還原。密鑰僅存於此裝置本機。
+              ① <b>即時雲端資料庫</b>：自動同步到 Google 硬碟（含跨裝置防覆蓋保護）。<br/>
+              ② <b>永久鎖檔快照＋每週自動備份</b>：支援自訂命名與 🔒 永久存檔，可一鍵從雲端選取還原。密鑰僅存於此裝置本機。
             </div>
 
             <div class="space-y-2">
               <label class="text-xs space-y-1 block">
-                <span class="font-semibold text-[var(--foreground)]">Google Apps Script 網頁應用程式網址（/exec）</span>
+                <span class="font-semibold text-[var(--foreground)]">Google Apps Script 網頁應用程式網址 </span>
                 <input id="c-url" type="url" placeholder="https://script.google.com/macros/s/....../exec" value="${esc(cloudCfg.url)}" />
               </label>
               <div class="space-y-1">
                 <div class="flex items-center justify-between">
-                  <span class="text-xs font-semibold text-[var(--foreground)]">專屬存取密鑰（SECRET_TOKEN）</span>
+                  <span class="text-xs font-semibold text-[var(--foreground)]">專屬存取密鑰 </span>
                   <button type="button" id="btn-gen-token" class="text-xs font-semibold text-[var(--primary)] hover:underline">🎲 產生隨機密鑰</button>
                 </div>
                 <input id="c-token" type="password" autocomplete="off" placeholder="輸入或產生一組你自己的密碼（需與 GAS 腳本相同）" value="${esc(cloudCfg.token)}" />
@@ -7366,11 +7366,11 @@ function doPost(e) {
               <div class="flex flex-wrap gap-4 pt-1 text-xs">
                 <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
                   <input id="c-auto" type="checkbox" class="w-auto accent-[var(--primary)]" ${cloudCfg.autoSync ? 'checked' : ''} />
-                  <span>編輯後自動即時同步</span>
+                  <span>自動即時同步</span>
                 </label>
                 <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
                   <input id="c-weekly" type="checkbox" class="w-auto accent-[var(--primary)]" ${cloudCfg.weeklyBackup ? 'checked' : ''} />
-                  <span>每週自動雲端快照（每 7 天）</span>
+                  <span>雲端快照（每 7 天）</span>
                 </label>
               </div>
             </div>
@@ -7387,12 +7387,12 @@ function doPost(e) {
               <button type="button" id="btn-cloud-pull" class="py-2 rounded-xl text-xs font-bold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">⬇ 雲端下載</button>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-              <button type="button" id="btn-cloud-snap" class="py-2.5 rounded-xl text-xs font-bold btn-accent">📦 手動快照（永久鎖檔）</button>
+              <button type="button" id="btn-cloud-snap" class="py-2.5 rounded-xl text-xs font-bold btn-accent">📦 手動快照（永久存檔）</button>
               <button type="button" id="btn-cloud-list-snaps" class="py-2.5 rounded-xl text-xs font-bold border border-primary-soft bg-[var(--card)] text-[var(--primary)] hover:bg-[var(--primary-light)]">📂 載入雲端快照</button>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
               <button type="button" id="btn-open-master-sync-in-cloud" class="py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">
-                📥 從共用網盤總表同步
+                📥 從共用總表同步
               </button>
               <button type="button" id="btn-fix-personal-in-cloud" class="py-2.5 rounded-xl text-xs font-bold tint-success border border-primary-soft hover:bg-[var(--accent)] hover:text-white">
                 ✨ 校正既有個人案（佳麒）
@@ -7411,7 +7411,7 @@ function doPost(e) {
                 🏠 管理房屋主檔（含未掛單歷史紀錄）
               </button>
               <button type="button" id="btn-sync-gcal-all" class="py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">
-                📆 同步全部待辦至「CRM 待辦」行事曆
+                📆 同步全「CRM 待辦」行事曆
               </button>
             </div>
             <div id="cloud-test-msg" class="hidden text-xs p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)]"></div>
