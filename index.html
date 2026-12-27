@@ -1156,6 +1156,8 @@
 // 2. 升級部署步驟：覆蓋貼上本腳本 → Ctrl+S 存檔 → 部署 → 管理部署作業 → 編輯
 //    → 版本選「建立新版本」→ 部署（網址不變！首次啟用行事曆同步時請允許 Google 日曆授權）
 //    （初次部署：新增部署 → 網頁應用程式 → 執行身分：我 ｜ 誰可以存取：所有人）
+// 3. 每日 00:00～01:00 自動同步：在 GAS 左側「觸發條件」（時鐘圖示）新增觸發條件：
+//    執行函式選「autoSyncRemindersToCalendar」→ 事件來源「時間驅動」→「日計時器」→「午夜至凌晨 1 點」
 // =========================================================================
 const SECRET_TOKEN = '${safeTok}';
 const FOLDER_NAME = 'C.C.LIN_房仲作業系統備份';
@@ -1626,6 +1628,31 @@ function findCrmCalendarEvent_(cal, reminder) {
   return null;
 }
 
+function buildCrmCalendarEventPayload_(rem) {
+  const dueDate = String((rem && rem.dueDate) || '').trim();
+  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(dueDate)) {
+    return { ok: false, error: '待辦缺少有效的到期日期（YYYY-MM-DD）。' };
+  }
+  const rawTime = String((rem && rem.dueTime) || '').trim();
+  const effectiveTime = /^\\d{2}:\\d{2}$/.test(rawTime) ? rawTime : '21:00';
+  const durationMin = Math.max(15, Math.min(240, Number(rem && rem.durationMin) || 30));
+  const start = new Date(dueDate + 'T' + effectiveTime + ':00+08:00');
+  if (isNaN(start.getTime())) {
+    return { ok: false, error: '無法解析待辦日期時間：' + dueDate + ' ' + effectiveTime };
+  }
+  const end = new Date(start.getTime() + durationMin * 60000);
+  const rawTitle = String((rem && rem.title) || 'CRM 待辦').trim();
+  const evTitle = rawTitle.indexOf('[CRM]') === 0 ? rawTitle : ('[CRM] ' + rawTitle);
+  const descLines = [
+    'CRM_REF:' + String(rem.id).trim(),
+    '到期日：' + dueDate + ' ' + effectiveTime + (rawTime ? '（指定時間）' : '（預設晚間收尾提醒）'),
+    rem.priority ? ('優先級：' + rem.priority) : '',
+    rem.sourceType ? ('來源模組：' + rem.sourceType) : '',
+    '— 由 C.C.LIN.房仲作業系統自動同步至「' + CRM_CALENDAR_NAME + '」副行事曆',
+  ].filter(Boolean).join('\\n');
+  return { ok: true, evTitle: evTitle, start: start, end: end, descLines: descLines };
+}
+
 function handleSyncCalendar_(req) {
   const op = String(req.op || 'upsert').trim();
   const rem = req.reminder;
@@ -1643,45 +1670,149 @@ function handleSyncCalendar_(req) {
     return { ok: true, deleted: false, calendarName: CRM_CALENDAR_NAME };
   }
 
-  const dueDate = String(rem.dueDate || '').trim();
-  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(dueDate)) {
-    return { ok: false, error: '待辦缺少有效的到期日期（YYYY-MM-DD）。' };
-  }
-  const rawTime = String(rem.dueTime || '').trim();
-  const effectiveTime = /^\\d{2}:\\d{2}$/.test(rawTime) ? rawTime : '21:00';
-  const durationMin = Math.max(15, Math.min(240, Number(rem.durationMin) || 30));
-  const start = new Date(dueDate + 'T' + effectiveTime + ':00+08:00');
-  if (isNaN(start.getTime())) {
-    return { ok: false, error: '無法解析待辦日期時間：' + dueDate + ' ' + effectiveTime };
-  }
-  const end = new Date(start.getTime() + durationMin * 60000);
-
-  const rawTitle = String(rem.title || 'CRM 待辦').trim();
-  const evTitle = rawTitle.indexOf('[CRM]') === 0 ? rawTitle : ('[CRM] ' + rawTitle);
-  const descLines = [
-    'CRM_REF:' + String(rem.id).trim(),
-    '到期日：' + dueDate + ' ' + effectiveTime + (rawTime ? '（指定時間）' : '（預設晚間收尾提醒）'),
-    rem.priority ? ('優先級：' + rem.priority) : '',
-    rem.sourceType ? ('來源模組：' + rem.sourceType) : '',
-    '— 由 C.C.LIN.房仲作業系統自動同步至「' + CRM_CALENDAR_NAME + '」副行事曆',
-  ].filter(Boolean).join('\\n');
+  const built = buildCrmCalendarEventPayload_(rem);
+  if (!built.ok) return built;
 
   let ev;
   if (existing) {
-    existing.setTitle(evTitle);
-    existing.setTime(start, end);
-    existing.setDescription(descLines);
+    existing.setTitle(built.evTitle);
+    existing.setTime(built.start, built.end);
+    existing.setDescription(built.descLines);
     ev = existing;
   } else {
-    ev = cal.createEvent(evTitle, start, end, { description: descLines });
+    ev = cal.createEvent(built.evTitle, built.start, built.end, { description: built.descLines });
   }
   return {
     ok: true,
     eventId: ev.getId(),
     calendarName: CRM_CALENDAR_NAME,
-    startIso: start.toISOString(),
-    endIso: end.toISOString(),
+    startIso: built.start.toISOString(),
+    endIso: built.end.toISOString(),
   };
+}
+
+// -------------------------------------------------------------------------
+// 每日凌晨定時自動同步：讀取 C.C.LIN_CRM_LIVE.json 同步至獨立「CRM 待辦」副行事曆
+// （單次讀取事件清單、無異動略過寫入、自動去重、逾期未完成待辦保留原日期不自動順延）
+// -------------------------------------------------------------------------
+function autoSyncRemindersToCalendar() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    const folder = getOrCreateFolder_();
+    const live = findFile_(folder, LIVE_FILE_NAME);
+    if (!live) {
+      Logger.log('找不到 ' + LIVE_FILE_NAME + '，略過自動行事曆同步。');
+      return { ok: true, skipped: true };
+    }
+
+    const data = JSON.parse(live.getBlob().getDataAsString('UTF-8'));
+    const reminders = Array.isArray(data && data.reminders) ? data.reminders : [];
+    const cal = getOrCreateCrmCalendar_();
+
+    // 建立目前仍有效（未完成且有到期日；含逾期未完成，維持原到期日不順延）的待辦對照表
+    const activeById = {};
+    reminders.forEach((r) => {
+      if (r && r.id && r.status !== 'done' && /^\\d{4}-\\d{2}-\\d{2}$/.test(String(r.dueDate || '').trim())) {
+        activeById[String(r.id).trim()] = r;
+      }
+    });
+
+    // 1. 單次讀取副行事曆事件，建立 CRM_REF 對照表並清理已完成／已刪除／重複之 [CRM] 活動
+    const now = new Date();
+    const winStart = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
+    const winEnd = new Date(now.getTime() + 730 * 24 * 60 * 60 * 1000);
+    const events = cal.getEvents(winStart, winEnd);
+    const eventByRefId = {};
+    let deletedCount = 0;
+
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      const desc = String(ev.getDescription() || '');
+      const m = desc.match(/CRM_REF:([^\\s\\n]+)/);
+      if (m && m[1]) {
+        const refId = m[1].trim();
+        if (!activeById[refId] || eventByRefId[refId]) {
+          ev.deleteEvent();
+          deletedCount++;
+        } else {
+          eventByRefId[refId] = ev;
+        }
+      }
+    }
+
+    // 2. 僅針對新增或內容／時間有變動的待辦寫入日曆，無異動直接略過以節省 API 配額
+    let createdCount = 0;
+    let updatedCount = 0;
+    let unchangedCount = 0;
+    let failedCount = 0;
+    let updatedLiveJson = false;
+
+    Object.keys(activeById).forEach((id) => {
+      const r = activeById[id];
+      const built = buildCrmCalendarEventPayload_(r);
+      if (!built.ok) {
+        failedCount++;
+        return;
+      }
+      let existing = eventByRefId[id] || null;
+      if (!existing && r.gcalEventId) {
+        try { existing = cal.getEventById(String(r.gcalEventId).trim()); } catch (e) {}
+      }
+
+      let ev;
+      if (existing) {
+        const sameTitle = String(existing.getTitle() || '') === built.evTitle;
+        const sameStart = existing.getStartTime && existing.getStartTime().getTime() === built.start.getTime();
+        const sameEnd = existing.getEndTime && existing.getEndTime().getTime() === built.end.getTime();
+        const sameDesc = String(existing.getDescription() || '') === built.descLines;
+        if (sameTitle && sameStart && sameEnd && sameDesc) {
+          unchangedCount++;
+          ev = existing;
+        } else {
+          existing.setTitle(built.evTitle);
+          existing.setTime(built.start, built.end);
+          existing.setDescription(built.descLines);
+          updatedCount++;
+          ev = existing;
+        }
+      } else {
+        ev = cal.createEvent(built.evTitle, built.start, built.end, { description: built.descLines });
+        createdCount++;
+      }
+
+      const evId = ev.getId();
+      if (evId && r.gcalEventId !== evId) {
+        r.gcalEventId = evId;
+        updatedLiveJson = true;
+      }
+    });
+
+    if (updatedLiveJson) {
+      // 僅回寫 gcalEventId，不更動 data.meta.updatedAtMs，避免造成其他裝置誤判版本衝突
+      live.setContent(JSON.stringify(data, null, 2));
+    }
+
+    const summary = {
+      ok: true,
+      created: createdCount,
+      updated: updatedCount,
+      unchanged: unchangedCount,
+      deleted: deletedCount,
+      failed: failedCount,
+      updatedLiveJson: updatedLiveJson,
+    };
+    Logger.log(
+      'autoSyncRemindersToCalendar 完成：新增 ' + createdCount
+      + '、更新 ' + updatedCount
+      + '、無異動略過 ' + unchangedCount
+      + '、移除已完成/已刪除/重複 ' + deletedCount
+      + '、失敗 ' + failedCount
+    );
+    return summary;
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function doPost(e) {
