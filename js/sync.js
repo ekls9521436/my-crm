@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.0 — 核心資料/工具、雲端同步、每週快照、CRM 副行事曆同步、總表自動同步與簡報分享設定
+// C.C.LIN.房仲作業系統 v1.1.1 — 核心資料/工具、雲端同步、每週快照、CRM 副行事曆同步、總表自動同步與簡報分享設定
 
 const STORAGE_KEY = 'zhongshan_crm_v1_frozen';
 const CLOUD_CFG_KEY = 'cclin_crm_cloud_cfg_v1';
@@ -193,6 +193,7 @@ function getSeedDb() {
         aliases: ['興安華城社區'],
         district: '中山區',
         addressRange: '復興北路190巷',
+        addressRanges: ['復興北路190巷'],
         shift: '日／夜班',
         mailDrop: '可投信',
         contactIds: ['C-0006'],
@@ -834,6 +835,17 @@ function normalizeListingBottomMeta(d) {
   });
   (d.communities || []).forEach((cm) => {
     if (!cm.entityType || !COMM_ENTITY_TYPES.includes(cm.entityType)) cm.entityType = '社區大樓';
+    if (typeof cm.addressRange !== 'string') cm.addressRange = '';
+    if (!Array.isArray(cm.addressRanges)) {
+      const legacyAddr = String(cm.addressRange || '').trim();
+      cm.addressRanges = legacyAddr ? [legacyAddr] : [];
+    } else {
+      cm.addressRanges = cm.addressRanges.map((a) => String(a || '').trim()).filter(Boolean);
+      if (cm.addressRanges.length === 0 && cm.addressRange.trim()) {
+        cm.addressRanges = [cm.addressRange.trim()];
+      }
+    }
+    cm.addressRange = cm.addressRanges[0] || '';
     if (!Array.isArray(cm.contactIds)) cm.contactIds = [];
     if (!Array.isArray(cm.relatedCommunityIds)) cm.relatedCommunityIds = [];
     else cm.relatedCommunityIds = [...new Set(cm.relatedCommunityIds.filter((cid) => cid && cid !== cm.id && commIdSet.has(cid)))];
@@ -3315,7 +3327,7 @@ function openDataCalibrationModal() {
 
         <button type="button" id="dc-backfill-comm" class="w-full text-left p-3 rounded-xl border border-primary-soft bg-[var(--card)] hover:bg-[var(--primary-light)] transition space-y-0.5">
           <div class="text-xs font-bold text-[var(--primary)]">🏢 社區誤綁校對與回填所屬社區</div>
-          <div class="text-[11px] text-[var(--muted-foreground)]">嚴格驗證「社區同名＋地址相似度 ≥70%」：自動解除／改綁誤綁社區，並為未歸屬房屋補上社區</div>
+          <div class="text-[11px] text-[var(--muted-foreground)]">兩段式驗證「先社區名稱相符 → 再比對多組門牌範圍（任一條 ≥70%）」：自動解除／改綁誤綁社區，並為未歸屬房屋補上社區</div>
         </button>
 
         <button type="button" id="dc-repair-ids" class="w-full text-left p-3 rounded-xl border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] transition space-y-0.5">
@@ -3568,7 +3580,7 @@ function openDataModal() {
           <button id="btn-clear-all" class="px-2.5 py-1 text-xs font-bold btn-danger-outline">清空全部資料</button>
         </div>
         <div class="flex justify-between items-center">
-          <span class="text-xs text-[var(--muted-foreground)]">重置為 v1.1.0 示範資料庫</span>
+          <span class="text-xs text-[var(--muted-foreground)]">重置為 v1.1.1 示範資料庫</span>
           <button id="btn-reset" class="text-xs font-semibold text-[var(--primary)] hover:underline">還原預設範例</button>
         </div>
       </div>
@@ -3733,7 +3745,7 @@ function openDataModal() {
     ui.selectedHouseId = db.houses[0]?.id || null;
     ui.selectedCommId = db.communities[0]?.id || null;
     ui.selectedContactId = db.contacts[0]?.id || null;
-    closeModal(); persist('已還原 v1.1.0 示範資料庫'); render();
+    closeModal(); persist('已還原 v1.1.1 示範資料庫'); render();
   };
 }
 
@@ -3741,7 +3753,8 @@ function migrateLegacyPythonJson(raw) {
   const now = nowIso();
   const next = { meta: { ...(raw.meta || {}), schemaVersion: '1.0', updatedAt: todayStr() }, communities: [], contacts: [], houses: [], devCases: [], letterHistory: [], listings: [], priceHistory: [], buyerDemands: [], matches: [], offerHistory: [], activityLogs: [], reminders: [] };
   (raw.communities || []).forEach((c) => {
-    next.communities.push({ id: c.id || genId('M'), title: c.title || '', aliases: [], district: c.district || '中山區', addressRange: c.address || '', shift: c.shift || '日／夜班', mailDrop: c.mailDrop || '可投信', contactIds: [], totalUnits: 0, builtYear: '', priceRangeNote: '', status: c.status || '一般社區', note: c.note || '', createdAt: now, updatedAt: now, archivedAt: null });
+    const legacyAddr = String(c.address || '').trim();
+    next.communities.push({ id: c.id || genId('M'), title: c.title || '', aliases: [], district: c.district || '中山區', addressRange: legacyAddr, addressRanges: legacyAddr ? [legacyAddr] : [], shift: c.shift || '日／夜班', mailDrop: c.mailDrop || '可投信', contactIds: [], totalUnits: 0, builtYear: '', priceRangeNote: '', status: c.status || '一般社區', note: c.note || '', createdAt: now, updatedAt: now, archivedAt: null });
     if (c.nextFollowUp) next.reminders.push({ id: genId('R'), sourceType: 'community', sourceId: c.id, kind: 'community_visit', dedupKey: `community:${c.id}:community_visit`, title: `${c.title}：社區追蹤`, dueDate: c.nextFollowUp, contactIds: [], isContractObligation: false, status: 'open', snoozeCount: 0, originLogId: '', completedAt: null, createdAt: now, updatedAt: now });
   });
   (raw.properties || []).forEach((p) => {
@@ -4692,6 +4705,20 @@ function isCommunityNameMatch(comm, rawName) {
   });
 }
 
+function getCommunityAddressRanges(comm) {
+  if (!comm) return [];
+  const list = [];
+  if (Array.isArray(comm.addressRanges)) {
+    comm.addressRanges.forEach((a) => {
+      const t = cleanPlaceholder(a);
+      if (t && !list.includes(t)) list.push(t);
+    });
+  }
+  const legacy = cleanPlaceholder(comm.addressRange);
+  if (legacy && !list.includes(legacy)) list.push(legacy);
+  return list;
+}
+
 function calcCommunityAddressSimilarity(comm, city, district, addressRaw, excludeHouseId = '') {
   if (!comm) return { similarity: 0, matchedRef: '' };
   const targetFull = buildFullAddrForSim(city, district, addressRaw);
@@ -4700,10 +4727,11 @@ function calcCommunityAddressSimilarity(comm, city, district, addressRaw, exclud
     return { similarity: 0, matchedRef: '' };
   }
 
+  const ranges = getCommunityAddressRanges(comm);
+  const parsedRanges = ranges.map((r) => ({ raw: r, parsed: parseAddressCoreForSim(r) }));
   const linkedHouses = (db.houses || []).filter((h) => h.communityId === comm.id && h.id !== excludeHouseId && h.addressRaw);
-  const rangeParsed = parseAddressCoreForSim(comm.addressRange || '');
-  const commCity = cleanPlaceholder(comm.city) || rangeParsed.city || linkedHouses.find((h) => h.city)?.city || '';
-  const commDist = cleanPlaceholder(comm.district) || rangeParsed.district || linkedHouses.find((h) => h.district)?.district || '';
+  const commCity = cleanPlaceholder(comm.city) || parsedRanges.find((x) => x.parsed.city)?.parsed.city || linkedHouses.find((h) => h.city)?.city || '';
+  const commDist = cleanPlaceholder(comm.district) || parsedRanges.find((x) => x.parsed.district)?.parsed.district || linkedHouses.find((h) => h.district)?.district || '';
 
   // Strict city & district check when both sides are known
   if (commCity && targetParsed.city && toHalfWidthClean(commCity) !== toHalfWidthClean(targetParsed.city)) {
@@ -4716,14 +4744,18 @@ function calcCommunityAddressSimilarity(comm, city, district, addressRaw, exclud
   let bestSim = 0;
   let bestRef = '';
 
-  if (comm.addressRange) {
-    const cFull = buildFullAddrForSim(commCity || targetParsed.city, commDist || targetParsed.district, comm.addressRange);
+  parsedRanges.forEach((item) => {
+    const cFull = buildFullAddrForSim(
+      item.parsed.city || commCity || targetParsed.city,
+      item.parsed.district || commDist || targetParsed.district,
+      item.raw
+    );
     const sim = calcAddressSimilarity(targetFull, cFull);
     if (sim > bestSim) {
       bestSim = sim;
-      bestRef = comm.addressRange;
+      bestRef = item.raw;
     }
-  }
+  });
 
   linkedHouses.forEach((h) => {
     const hFull = buildFullAddrForSim(h.city || commCity, h.district || commDist, h.addressRaw);
@@ -4737,9 +4769,9 @@ function calcCommunityAddressSimilarity(comm, city, district, addressRaw, exclud
   return { similarity: bestSim, matchedRef: bestRef };
 }
 
-// Strict v1.0.18 dual condition:
+// Strict v1.1.1 two-stage condition:
 // 1. Explicit non-empty communityName matching comm.title / aliases (blank NEVER auto-matches)
-// 2. Core address similarity >= 0.70 (70%) against community addressRange or linked houses
+// 2. Core address similarity >= 0.70 (70%) against ANY entry in community addressRanges (or addressRange fallback) or linked houses
 function matchCommunityByNameAndAddress(communityName, city, district, addressRaw, excludeHouseId = '') {
   const cleanedName = cleanCommunityName(communityName);
   if (!cleanedName) return null;
@@ -4797,6 +4829,7 @@ function findOrCreateCommunityByName(rawName, city, district, addressRaw = '') {
   if (dualHit?.community) return { community: dualHit.community, created: false };
 
   const coreParsed = parseAddressCoreForSim(buildFullAddrForSim(city, district, addressRaw));
+  const initAddr = coreParsed.street || cleanPlaceholder(addressRaw) || '';
   const now = nowIso();
   const comm = {
     id: genId('M'),
@@ -4804,7 +4837,8 @@ function findOrCreateCommunityByName(rawName, city, district, addressRaw = '') {
     aliases: [],
     city: cleanPlaceholder(city) || coreParsed.city || '',
     district: cleanPlaceholder(district) || coreParsed.district || '中山區',
-    addressRange: coreParsed.street || cleanPlaceholder(addressRaw) || '',
+    addressRange: initAddr,
+    addressRanges: initAddr ? [initAddr] : [],
     shift: '未註明',
     mailDrop: '可投信',
     contactIds: [],
@@ -4845,14 +4879,17 @@ function calibrateCommunityBindings() {
     const titleKey = normCommunityKey(h.title);
     const titleMatchesBound = isCommunityNameMatch(boundComm, h.title) || Boolean(boundKey && titleKey && titleKey.includes(boundKey));
     const simRes = calcCommunityAddressSimilarity(boundComm, h.city, h.district, h.addressRaw, h.id);
-    const hasAddrRef = Boolean(cleanPlaceholder(boundComm.addressRange)) || (db.houses || []).some((oh) => oh.communityId === boundComm.id && oh.id !== h.id && oh.addressRaw);
+    const hasAddrRef = getCommunityAddressRanges(boundComm).length > 0 || (db.houses || []).some((oh) => oh.communityId === boundComm.id && oh.id !== h.id && oh.addressRaw);
     const regionConflict = (
       (cleanPlaceholder(boundComm.city) && cleanPlaceholder(h.city) && toHalfWidthClean(boundComm.city) !== toHalfWidthClean(h.city)) ||
       (cleanPlaceholder(boundComm.district) && cleanPlaceholder(h.district) && toHalfWidthClean(boundComm.district) !== toHalfWidthClean(h.district))
     );
 
-    const nameMismatch = explicitName ? !isCommunityNameMatch(boundComm, explicitName) : !titleMatchesBound;
-    const isMisbound = nameMismatch && simRes.similarity < 0.70 && (Boolean(explicitName) || hasAddrRef || regionConflict);
+    // 兩段式嚴格判斷（v1.1.1）：
+    // 第一關（社區名稱）：若有明確擷取到 explicitName 且與目前 boundComm 名稱不符，直接判定誤綁（不受地址相似度 >= 70% 保護）
+    // 第二關（多組門牌）：無明確社區名時，案名不符且所有門牌範圍／已關聯屋地址相似度均 < 70%，亦判定誤綁
+    const explicitNameMismatch = Boolean(explicitName) && !isCommunityNameMatch(boundComm, explicitName);
+    const isMisbound = explicitNameMismatch || (!explicitName && !titleMatchesBound && simRes.similarity < 0.70 && (hasAddrRef || regionConflict));
     if (!isMisbound) return;
 
     const simPct = Math.round((simRes.similarity || 0) * 100);
@@ -4862,7 +4899,7 @@ function calibrateCommunityBindings() {
         h.communityId = correctMatch.community.id;
         h.updatedAt = now;
         rebound++;
-        fixes.push({ houseId: h.id, houseTitle, oldComm: boundComm.title, newComm: correctMatch.community.title, sim: simPct });
+        fixes.push({ houseId: h.id, houseTitle, oldComm: boundComm.title, newComm: correctMatch.community.title, sim: Math.round((correctMatch.similarity || 0) * 100) });
         return;
       }
     }
@@ -4870,7 +4907,13 @@ function calibrateCommunityBindings() {
     h.communityId = '';
     h.updatedAt = now;
     unlinked++;
-    fixes.push({ houseId: h.id, houseTitle, oldComm: boundComm.title, newComm: '（已解除誤綁）', sim: simPct });
+    fixes.push({
+      houseId: h.id,
+      houseTitle,
+      oldComm: boundComm.title,
+      newComm: explicitNameMismatch ? `（已解除誤綁：社區名稱不符，應為 ${explicitName}）` : '（已解除誤綁）',
+      sim: simPct,
+    });
   });
 
   return { unlinked, rebound, fixes };

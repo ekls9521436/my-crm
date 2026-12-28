@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.0 — 核心分頁（銷售、開發、關係）、各類業務 Modal 與主畫面事件綁定
+// C.C.LIN.房仲作業系統 v1.1.1 — 核心分頁（銷售、開發、關係）、各類業務 Modal 與主畫面事件綁定
 
 // =========================================================================
 // 8. Render: 2. 銷售 (配對 / 庫存房源 Listing；買方需求統一由「4. 關係」維護)
@@ -1206,10 +1206,13 @@ function renderCommPanel() {
   const hiddenGeneralCount = db.communities.length - managedComms.length;
   const baseComms = ui.commShowGeneral ? db.communities : managedComms;
   const filteredComms = sortByLatest(
-    baseComms.filter((c) => matchMultiKeywords([c.title, c.entityType, c.district, c.addressRange, c.status, c.note, ...(c.aliases || [])], ui.searchComm)),
+    baseComms.filter((c) => matchMultiKeywords([c.title, c.entityType, c.district, c.addressRange, ...(Array.isArray(c.addressRanges) ? c.addressRanges : []), c.status, c.note, ...(c.aliases || [])], ui.searchComm)),
     ui.commSort
   );
   const sel = filteredComms.find((c) => c.id === ui.selectedCommId) || getComm(ui.selectedCommId) || filteredComms[0] || null;
+  const selAddrRanges = sel
+    ? (Array.isArray(sel.addressRanges) ? sel.addressRanges : (sel.addressRange ? [sel.addressRange] : []))
+    : [];
   const houses = sel ? db.houses.filter((h) => h.communityId === sel.id) : [];
   const suggestedCommHouses = sel ? findSuggestedHousesForCommunity(sel) : [];
   const hIds = new Set(houses.map((h) => h.id));
@@ -1237,6 +1240,8 @@ function renderCommPanel() {
         <div data-scroll-box="list" class="flex-1 min-h-0 md:overflow-y-auto md:pr-1 pt-2 space-y-2">
           ${filteredComms.length === 0 ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 text-center text-xs text-[var(--muted-foreground)]">目前沒有重點經營社區${!ui.commShowGeneral && hiddenGeneralCount > 0 ? '（可勾選上方「含一般／總表社區」查看全部）' : ''}</div>` : filteredComms.map((c) => {
             const linkedCnt = db.houses.filter((h) => h.communityId === c.id).length;
+            const cRanges = getCommunityAddressRanges(c);
+            const addrSummary = cRanges.length > 1 ? `${cRanges[0]} (+${cRanges.length - 1})` : (cRanges[0] || '');
             return `
               <button data-act="sel-comm" data-id="${c.id}" class="w-full text-left bg-[var(--card)] border rounded-xl p-3 space-y-1 transition ${sel?.id === c.id ? 'border-[var(--primary)] ring-1 ring-[var(--primary)]' : 'border-[var(--border)] card-hover'}">
                 <div class="flex items-center justify-between gap-2">
@@ -1247,7 +1252,7 @@ function renderCommPanel() {
                   <span class="text-xs text-[var(--muted-foreground)] shrink-0">${esc(c.mailDrop)}</span>
                 </div>
                 <div class="font-bold text-sm truncate">${esc(c.title)}</div>
-                <div class="text-xs text-[var(--muted-foreground)] truncate">${esc(c.city || '')}${esc(c.district || '')}${c.addressRange ? ` · ${esc(c.addressRange)}` : ''} · 關聯屋 ${linkedCnt}</div>
+                <div class="text-xs text-[var(--muted-foreground)] truncate">${esc(c.city || '')}${esc(c.district || '')}${addrSummary ? ` · ${esc(addrSummary)}` : ''} · 關聯屋 ${linkedCnt}</div>
               </button>
             `;
           }).join('')}
@@ -1276,7 +1281,27 @@ function renderCommPanel() {
                 <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>類型</span><select data-bind="communities:${sel.id}:entityType">${COMM_ENTITY_TYPES.map((t) => `<option value="${esc(t)}" ${(sel.entityType || '社區大樓') === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
                 <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>區域</span><input data-bind="communities:${sel.id}:district" type="text" value="${esc(sel.district || '')}" placeholder="例：中山區" /></label>
                 <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-1"><span>經營階段</span><select data-bind="communities:${sel.id}:status">${COMM_STATUSES.map((s) => `<option value="${s}" ${sel.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
-                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3"><span>門牌／範圍</span><input data-bind="communities:${sel.id}:addressRange" type="text" value="${esc(sel.addressRange || '')}" placeholder="例：復興北路190巷1~30號 或 行政里範圍" /></label>
+
+                <!-- Multi-Address Ranges -->
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2 col-span-2 sm:col-span-3 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold text-[var(--foreground)] whitespace-nowrap">📍 門牌／範圍（${selAddrRanges.filter((x) => String(x || '').trim()).length}）</span>
+                    <button type="button" data-act="add-comm-addr" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增地址</button>
+                  </div>
+                  ${selAddrRanges.length === 0 ? `
+                    <div class="text-[var(--muted-foreground)]">尚未記錄門牌範圍，點右上「＋ 新增地址」可新增正面、背面或巷弄門牌。</div>
+                  ` : `
+                    <div class="space-y-1.5">
+                      ${selAddrRanges.map((addr, idx) => `
+                        <div class="flex items-center gap-1.5">
+                          <input data-comm-addr-id="${sel.id}" data-comm-addr-idx="${idx}" type="text" value="${esc(addr)}" placeholder="例：復興北路190巷1~30號 或 後門巷弄門牌" class="flex-1 min-w-0 bg-[var(--card)]" />
+                          <button type="button" data-act="rm-comm-addr" data-id="${sel.id}" data-idx="${idx}" class="px-2 py-1.5 rounded-[10px] text-xs font-semibold btn-danger-outline shrink-0" title="移除此地址">✕</button>
+                        </div>
+                      `).join('')}
+                    </div>
+                  `}
+                </div>
+
                 <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>管理班制</span><select data-bind="communities:${sel.id}:shift">${SHIFTS.map((s) => `<option value="${s}" ${sel.shift === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
                 <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>投信狀況</span><select data-bind="communities:${sel.id}:mailDrop">${MAIL_DROPS.map((s) => `<option value="${s}" ${sel.mailDrop === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
                 <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3"><span>實價行情參考</span><input data-bind="communities:${sel.id}:priceRangeNote" type="text" value="${esc(sel.priceRangeNote || '')}" /></label>
@@ -2842,18 +2867,20 @@ function openCommLinkCommModal(commId) {
   const renderList = () => {
     const candidates = db.communities
       .filter((c) => !existing.has(c.id))
-      .filter((c) => matchMultiKeywords([c.title, c.entityType, c.district, c.addressRange, c.status], searchEl.value));
+      .filter((c) => matchMultiKeywords([c.title, c.entityType, c.district, c.addressRange, ...(Array.isArray(c.addressRanges) ? c.addressRanges : []), c.status], searchEl.value));
     if (!candidates.length) {
       listEl.innerHTML = `<div class="p-4 text-center text-[var(--muted-foreground)] bg-[var(--background)] rounded-xl">找不到可關聯的社區或單位。</div>`;
     } else {
       listEl.innerHTML = candidates.slice(0, 60).map((c) => {
         const checked = selected.has(c.id);
+        const cRanges = getCommunityAddressRanges(c);
+        const addrText = cRanges.length > 1 ? `${cRanges[0]} (+${cRanges.length - 1})` : (cRanges[0] || '');
         return `
           <label class="flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${checked ? 'border-[var(--primary)] bg-[var(--primary-light)]/50' : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'}">
             <input type="checkbox" data-clm-id="${c.id}" class="mt-0.5 accent-[var(--primary)]" ${checked ? 'checked' : ''} />
             <div class="min-w-0 flex-1">
               <div class="font-bold truncate">${esc(c.title)} <span class="px-1.5 py-0.5 rounded tint-primary text-[10px] font-semibold">${esc(c.entityType || '社區大樓')}</span></div>
-              <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(c.district || '')}${c.addressRange ? ` · ${esc(c.addressRange)}` : ''} · ${esc(c.status)}</div>
+              <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(c.district || '')}${addrText ? ` · ${esc(addrText)}` : ''} · ${esc(c.status)}</div>
             </div>
           </label>
         `;
@@ -3027,12 +3054,16 @@ function openContactLinkCommModal(contactId) {
   const alreadyLinked = new Set(db.communities.filter((cm) => (cm.contactIds || []).includes(c.id)).map((cm) => cm.id));
   const commItems = db.communities
     .filter((cm) => !alreadyLinked.has(cm.id))
-    .map((cm) => ({
-      id: cm.id,
-      title: cm.title || cm.id,
-      sub: `${cm.district || ''}${cm.addressRange ? ` · ${cm.addressRange}` : ''} · ${cm.status || '一般社區'}`,
-      searchFields: [cm.title, cm.district, cm.addressRange, cm.status, cm.note, ...(cm.aliases || [])],
-    }));
+    .map((cm) => {
+      const cRanges = getCommunityAddressRanges(cm);
+      const addrText = cRanges.length > 1 ? `${cRanges[0]} (+${cRanges.length - 1})` : (cRanges[0] || '');
+      return {
+        id: cm.id,
+        title: cm.title || cm.id,
+        sub: `${cm.district || ''}${addrText ? ` · ${addrText}` : ''} · ${cm.status || '一般社區'}`,
+        searchFields: [cm.title, cm.district, cm.addressRange, ...(Array.isArray(cm.addressRanges) ? cm.addressRanges : []), cm.status, cm.note, ...(cm.aliases || [])],
+      };
+    });
 
   openModal(`
     <form id="f-cl-comm" class="space-y-3">
@@ -4228,6 +4259,24 @@ function bindEvents() {
     el.onblur = () => updateUrl(true);
   });
 
+  // Community multi addressRanges live bindings (auto-save + sync legacy addressRange)
+  document.querySelectorAll('[data-comm-addr-id]').forEach((el) => {
+    const cmId = el.dataset.commAddrId;
+    const idx = Number(el.dataset.commAddrIdx);
+    const updateAddr = (shouldRerender) => {
+      const cm = getComm(cmId);
+      if (!cm) return;
+      if (!Array.isArray(cm.addressRanges)) cm.addressRanges = cm.addressRange ? [cm.addressRange] : [];
+      cm.addressRanges[idx] = el.value;
+      cm.addressRange = cm.addressRanges.map((a) => String(a || '').trim()).find(Boolean) || '';
+      cm.updatedAt = nowIso();
+      persist();
+      if (shouldRerender) render();
+    };
+    el.oninput = () => updateAddr(false);
+    el.onblur = () => updateAddr(true);
+  });
+
   // Actions
   document.querySelectorAll('[data-act]').forEach((btn) => {
     btn.onclick = () => {
@@ -4281,6 +4330,27 @@ function bindEvents() {
         dv.competitorUrl = dv.competitorUrls.map((u) => String(u || '').trim()).find(Boolean) || '';
         dv.updatedAt = nowIso();
         persist('已移除該組競品網址');
+        render();
+      } else if (a === 'add-comm-addr') {
+        const cm = getComm(btn.dataset.id);
+        if (!cm) return;
+        if (!Array.isArray(cm.addressRanges)) cm.addressRanges = cm.addressRange ? [cm.addressRange] : [];
+        cm.addressRanges.push('');
+        cm.addressRange = cm.addressRanges.map((x) => String(x || '').trim()).find(Boolean) || '';
+        cm.updatedAt = nowIso();
+        persist('已新增門牌範圍欄位');
+        render();
+        const newIdx = cm.addressRanges.length - 1;
+        const addedInput = document.querySelector(`[data-comm-addr-id="${cm.id}"][data-comm-addr-idx="${newIdx}"]`);
+        if (addedInput) addedInput.focus();
+      } else if (a === 'rm-comm-addr') {
+        const cm = getComm(btn.dataset.id);
+        if (!cm) return;
+        if (!Array.isArray(cm.addressRanges)) cm.addressRanges = cm.addressRange ? [cm.addressRange] : [];
+        cm.addressRanges.splice(Number(btn.dataset.idx), 1);
+        cm.addressRange = cm.addressRanges.map((x) => String(x || '').trim()).find(Boolean) || '';
+        cm.updatedAt = nowIso();
+        persist('已移除該組門牌範圍');
         render();
       } else if (a === 'open-comm-link-house') {
         openCommLinkHouseModal(btn.dataset.id);
@@ -4546,7 +4616,7 @@ function bindEvents() {
         openNewDevModal();
       } else if (a === 'open-new-comm') {
         const id = genId('M');
-        db.communities.unshift({ id, title: `新社區 #${db.communities.length + 1}`, entityType: '社區大樓', aliases: [], district: '中山區', addressRange: '', shift: '日／夜班', mailDrop: '可投信', contactIds: [], relatedCommunityIds: [], totalUnits: 0, builtYear: '', priceRangeNote: '', status: '一般社區', note: '', createdAt: nowIso(), updatedAt: nowIso(), archivedAt: null });
+        db.communities.unshift({ id, title: `新社區 #${db.communities.length + 1}`, entityType: '社區大樓', aliases: [], district: '中山區', addressRange: '', addressRanges: [], shift: '日／夜班', mailDrop: '可投信', contactIds: [], relatedCommunityIds: [], totalUnits: 0, builtYear: '', priceRangeNote: '', status: '一般社區', note: '', createdAt: nowIso(), updatedAt: nowIso(), archivedAt: null });
         ui.selectedCommId = id; ui.mobileDetailOpen = true; persist('已新增社區／單位'); render();
       } else if (a === 'open-new-listing') {
         openNewListingModal();

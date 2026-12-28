@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.0 — 互動時間軸、可搜尋選擇器與 @ 四方雙向連動
+// C.C.LIN.房仲作業系統 v1.1.1 — 互動時間軸、可搜尋選擇器與 @ 四方雙向連動
 
 function classifyListingLogCategory(l) {
   if (!l) return 'intel';
@@ -198,8 +198,8 @@ function buildCommunityPickerItems(excludeIds = []) {
     .map((c) => ({
       id: c.id,
       title: `${c.title}${c.entityType ? `（${c.entityType}）` : ''}`,
-      sub: [c.district, c.addressRange, c.status].filter(Boolean).join(' · ') || '社區／單位',
-      searchFields: [c.title, c.entityType, c.district, c.addressRange, c.status, ...(c.aliases || [])],
+      sub: [c.district, ...(typeof getCommunityAddressRanges === 'function' ? getCommunityAddressRanges(c).slice(0, 2) : [c.addressRange]), c.status].filter(Boolean).join(' · ') || '社區／單位',
+      searchFields: [c.title, c.entityType, c.district, c.addressRange, ...(Array.isArray(c.addressRanges) ? c.addressRanges : []), c.status, ...(c.aliases || [])],
       roles: [],
     }));
 }
