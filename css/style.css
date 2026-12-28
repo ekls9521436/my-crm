@@ -135,10 +135,28 @@ input:focus, select:focus, textarea:focus {
 .animate-sheet { animation: slideUp 0.16s ease-out; }
 .safe-bottom { padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); }
 
-/* Fixed/Sticky Search + Filter Header (Mobile sticky flush under header; Desktop flex-col fixed top) */
+/* Full-width Sticky Control Header (Today & Sales-Match: sticky on both mobile & desktop) */
+.page-sticky-head {
+  position: sticky;
+  top: 48px;
+  z-index: 20;
+  background-color: var(--background);
+}
+@media (min-width: 640px) {
+  .page-sticky-head {
+    top: 56px;
+  }
+}
+@media (min-width: 768px) {
+  .page-sticky-head {
+    top: 57px;
+  }
+}
+
+/* Fixed/Sticky List Control Header (Mobile sticky flush under header; Desktop flex-col fixed shrink-0) */
 .list-sticky-head {
   position: sticky;
-  top: 52px;
+  top: 48px;
   z-index: 20;
   background-color: var(--background);
 }

@@ -338,54 +338,59 @@ function renderToday() {
   };
 
   return `
-    <div class="space-y-4">
-      <!-- KPI Bar -->
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
-          <div class="text-xs text-[var(--muted-foreground)]">急件</div>
-          <div class="text-2xl font-bold mt-0.5 tabular-nums ${f.buckets.P0.length ? 'text-[var(--error)]' : ''}">${f.buckets.P0.length}</div>
+    <div class="space-y-3">
+      <!-- Sticky Top Controls: Filter Tabs + Compact Quick Add Form -->
+      <div class="page-sticky-head -mx-3 px-3 sm:-mx-5 sm:px-5 -mt-1.5 pt-1.5 pb-2.5 border-b border-[var(--card-border)] space-y-2">
+        <!-- Filter & Status Bar -->
+        <div class="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+          <div class="inline-flex bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5 overflow-x-auto no-scrollbar max-w-full">
+            <button data-act="toggle-today-view" data-view="priority" class="px-2.5 sm:px-3 py-1 rounded-md font-semibold whitespace-nowrap ${ui.todayView === 'priority' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">全部待辦</button>
+            <button data-act="toggle-today-view" data-view="overdue" class="px-2.5 sm:px-3 py-1 rounded-md font-semibold whitespace-nowrap ${ui.todayView === 'overdue' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">已逾期 (${f.overdueLens.length})</button>
+            <button data-act="toggle-today-view" data-view="upcoming" class="px-2.5 sm:px-3 py-1 rounded-md font-semibold whitespace-nowrap ${ui.todayView === 'upcoming' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">下週排程 (${f.upcomingItems.length})</button>
+            <button data-act="toggle-today-view" data-view="done" class="px-2.5 sm:px-3 py-1 rounded-md font-semibold whitespace-nowrap ${ui.todayView === 'done' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">已完成 (${doneReminders.length})</button>
+          </div>
+          ${(f.suppressedDndCount || f.convergedCount) ? `
+            <div class="flex flex-wrap gap-1.5 text-[11px] text-[var(--muted-foreground)]">
+              ${f.suppressedDndCount ? `<span class="px-2 py-0.5 rounded-full tint-error">略過 ${f.suppressedDndCount} 筆拒聯</span>` : ''}
+              ${f.convergedCount ? `<span class="px-2 py-0.5 rounded-full tint-primary">合併 ${f.convergedCount} 筆重複</span>` : ''}
+            </div>
+          ` : ''}
         </div>
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
-          <div class="text-xs text-[var(--muted-foreground)]">待辦總數</div>
-          <div class="text-2xl font-bold mt-0.5 tabular-nums">${f.uniqueTotalCount}</div>
-        </div>
-        <button data-act="toggle-today-view" data-view="${ui.todayView === 'overdue' ? 'priority' : 'overdue'}" class="text-left bg-[var(--card)] border ${ui.todayView === 'overdue' ? 'border-[var(--error)]' : 'border-[var(--border)]'} rounded-xl p-3 card-hover">
-          <div class="text-xs text-[var(--muted-foreground)]">已逾期</div>
-          <div class="text-2xl font-bold mt-0.5 tabular-nums ${f.overdueLens.length ? 'text-[var(--warning)]' : ''}">${f.overdueLens.length}</div>
-        </button>
-        <button data-act="go-sales-match" class="text-left bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 card-hover">
-          <div class="text-xs text-[var(--muted-foreground)]">新配對</div>
-          <div class="text-2xl font-bold mt-0.5 tabular-nums text-[var(--primary)]">${f.uncontactedMatches.length}</div>
-        </button>
+
+        <!-- Quick standalone chore (compact single-row + collapsible date/time) -->
+        <form id="form-standalone-rem" class="space-y-1.5">
+          <div class="flex items-center gap-1.5">
+            <input id="inp-standalone-rem" type="text" placeholder="新增待辦事項..." class="flex-1 min-w-0 bg-[var(--card)]" />
+            <button type="button" id="btn-toggle-rem-dt" class="px-2.5 py-2 rounded-lg text-xs font-semibold border ${ui.todayFormDateOpen ? 'border-[var(--primary)] tint-primary' : 'border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:border-[var(--primary)]'} shrink-0 whitespace-nowrap" title="設定到期日與時間（未填時間預設 21:00）">📅 今天</button>
+            <button type="submit" class="px-3 py-2 rounded-lg text-xs font-bold btn-primary shrink-0 whitespace-nowrap">＋ 加入</button>
+          </div>
+          <div id="standalone-dt-row" class="${ui.todayFormDateOpen ? 'grid' : 'hidden'} grid-cols-2 sm:flex sm:items-center gap-1.5 p-2 rounded-xl bg-[var(--card)] border border-[var(--border)]">
+            <input id="inp-standalone-date" type="date" value="${todayStr()}" title="到期日" class="min-w-0 sm:w-40 bg-[var(--background)]" />
+            <input id="inp-standalone-time" type="time" title="指定時間（選填・未填預設 21:00）" class="min-w-0 sm:w-32 bg-[var(--background)]" />
+            <span class="col-span-2 sm:col-span-1 text-[11px] text-[var(--muted-foreground)] sm:ml-1">未填時間預設排當天 21:00</span>
+          </div>
+        </form>
       </div>
 
-      <!-- Filter & Status Bar -->
-      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div class="inline-flex bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5 overflow-x-auto no-scrollbar max-w-full">
-          <button data-act="toggle-today-view" data-view="priority" class="px-3 py-1 rounded-md font-semibold whitespace-nowrap ${ui.todayView === 'priority' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">全部待辦</button>
-          <button data-act="toggle-today-view" data-view="overdue" class="px-3 py-1 rounded-md font-semibold whitespace-nowrap ${ui.todayView === 'overdue' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">已逾期 (${f.overdueLens.length})</button>
-          <button data-act="toggle-today-view" data-view="upcoming" class="px-3 py-1 rounded-md font-semibold whitespace-nowrap ${ui.todayView === 'upcoming' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">下週排程 (${f.upcomingItems.length})</button>
-          <button data-act="toggle-today-view" data-view="done" class="px-3 py-1 rounded-md font-semibold whitespace-nowrap ${ui.todayView === 'done' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">已完成 (${doneReminders.length})</button>
+      <!-- Compact Single-Row 4-Col KPI Bar -->
+      <div class="grid grid-cols-4 gap-1.5 sm:gap-2.5">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl px-2 py-1.5 sm:px-3 sm:py-2 text-center sm:text-left">
+          <div class="text-[11px] sm:text-xs text-[var(--muted-foreground)] whitespace-nowrap truncate">急件</div>
+          <div class="text-lg sm:text-xl font-bold leading-tight tabular-nums ${f.buckets.P0.length ? 'text-[var(--error)]' : ''}">${f.buckets.P0.length}</div>
         </div>
-        <div class="flex flex-wrap gap-2 text-[var(--muted-foreground)]">
-          ${f.suppressedDndCount ? `<span class="px-2 py-0.5 rounded-full tint-error">已略過 ${f.suppressedDndCount} 筆拒聯客戶</span>` : ''}
-          ${f.convergedCount ? `<span class="px-2 py-0.5 rounded-full tint-primary">已合併 ${f.convergedCount} 筆重複提醒</span>` : ''}
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl px-2 py-1.5 sm:px-3 sm:py-2 text-center sm:text-left">
+          <div class="text-[11px] sm:text-xs text-[var(--muted-foreground)] whitespace-nowrap truncate">待辦</div>
+          <div class="text-lg sm:text-xl font-bold leading-tight tabular-nums">${f.uniqueTotalCount}</div>
         </div>
+        <button data-act="toggle-today-view" data-view="${ui.todayView === 'overdue' ? 'priority' : 'overdue'}" class="text-center sm:text-left bg-[var(--card)] border ${ui.todayView === 'overdue' ? 'border-[var(--error)]' : 'border-[var(--border)]'} rounded-xl px-2 py-1.5 sm:px-3 sm:py-2 card-hover">
+          <div class="text-[11px] sm:text-xs text-[var(--muted-foreground)] whitespace-nowrap truncate">逾期</div>
+          <div class="text-lg sm:text-xl font-bold leading-tight tabular-nums ${f.overdueLens.length ? 'text-[var(--warning)]' : ''}">${f.overdueLens.length}</div>
+        </button>
+        <button data-act="go-sales-match" class="text-center sm:text-left bg-[var(--card)] border border-[var(--border)] rounded-xl px-2 py-1.5 sm:px-3 sm:py-2 card-hover">
+          <div class="text-[11px] sm:text-xs text-[var(--muted-foreground)] whitespace-nowrap truncate">配對</div>
+          <div class="text-lg sm:text-xl font-bold leading-tight tabular-nums text-[var(--primary)]">${f.uncontactedMatches.length}</div>
+        </button>
       </div>
-
-      <!-- Quick standalone chore (compact v1.1.0) -->
-      <form id="form-standalone-rem" class="space-y-1.5">
-        <div class="flex items-center gap-1.5">
-          <input id="inp-standalone-rem" type="text" placeholder="新增待辦事項..." class="flex-1 min-w-0 bg-[var(--card)]" />
-          <button type="button" id="btn-toggle-rem-dt" class="px-2.5 py-2 rounded-lg text-xs font-semibold border ${ui.todayFormDateOpen ? 'border-[var(--primary)] tint-primary' : 'border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:border-[var(--primary)]'} shrink-0 whitespace-nowrap" title="設定到期日與時間（未填時間預設 21:00）">📅 今天</button>
-          <button type="submit" class="px-3 py-2 rounded-lg text-xs font-bold btn-primary shrink-0 whitespace-nowrap">＋ 加入</button>
-        </div>
-        <div id="standalone-dt-row" class="${ui.todayFormDateOpen ? 'grid' : 'hidden'} grid-cols-2 sm:flex sm:items-center gap-1.5 p-2 rounded-xl bg-[var(--card)] border border-[var(--border)]">
-          <input id="inp-standalone-date" type="date" value="${todayStr()}" title="到期日" class="min-w-0 sm:w-40 bg-[var(--background)]" />
-          <input id="inp-standalone-time" type="time" title="指定時間（選填・未填預設 21:00）" class="min-w-0 sm:w-32 bg-[var(--background)]" />
-          <span class="col-span-2 sm:col-span-1 text-[11px] text-[var(--muted-foreground)] sm:ml-1">未填時間預設排當天 21:00</span>
-        </div>
-      </form>
 
       ${ui.todayView === 'overdue' ? `
         <section class="space-y-2.5">

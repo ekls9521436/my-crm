@@ -3,21 +3,27 @@
 // =========================================================================
 // 8. Render: 2. 銷售 (配對 / 庫存房源 Listing；買方需求統一由「4. 關係」維護)
 // =========================================================================
+function renderSalesSubBar(sub) {
+  return `
+    <div class="flex flex-wrap items-center justify-between gap-1.5">
+      <div class="inline-flex bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5 shrink-0">
+        <button data-act="sales-sub" data-sub="match" class="px-2.5 sm:px-3 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${sub === 'match' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">配對</button>
+        <button data-act="sales-sub" data-sub="listing" class="px-2.5 sm:px-3 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${sub === 'listing' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">庫存房源 (${db.listings.length})</button>
+      </div>
+      ${sub === 'listing' ? `
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button data-act="open-master-sync" class="px-2.5 py-1.5 text-xs font-bold tint-primary border border-primary-soft rounded-xl whitespace-nowrap">📥 從總表同步</button>
+          <button data-act="open-new-listing" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] whitespace-nowrap">＋ 新增庫存</button>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
 function renderSales() {
   const sub = ui.salesSub === 'listing' ? 'listing' : 'match';
   if (ui.salesSub !== sub) ui.salesSub = sub;
-  return `
-    <div class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="inline-flex bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5">
-          <button data-act="sales-sub" data-sub="match" class="px-3 py-1.5 rounded-md text-xs font-semibold ${sub === 'match' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">配對</button>
-          <button data-act="sales-sub" data-sub="listing" class="px-3 py-1.5 rounded-md text-xs font-semibold ${sub === 'listing' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">庫存房源 (${db.listings.length})</button>
-        </div>
-        ${sub === 'listing' ? `<div class="flex flex-wrap items-center gap-1.5"><button data-act="open-master-sync" class="px-3 py-1.5 text-xs font-bold tint-primary border border-primary-soft rounded-xl">📥 從總表同步</button><button data-act="open-new-listing" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">＋ 新增庫存</button></div>` : ''}
-      </div>
-      ${sub === 'match' ? renderMatchPanel() : renderListingPanel()}
-    </div>
-  `;
+  return sub === 'match' ? renderMatchPanel() : renderListingPanel();
 }
 
 function renderMatchPanel() {
@@ -30,13 +36,17 @@ function renderMatchPanel() {
 
   return `
     <div class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div class="flex flex-wrap items-center gap-1.5">
+      <!-- Unified Sticky Control Header: Sub-tabs + Role Row + Source Row + Checkboxes -->
+      <div class="page-sticky-head -mx-3 px-3 sm:-mx-5 sm:px-5 -mt-1.5 pt-1.5 pb-2.5 border-b border-[var(--card-border)] space-y-2 text-xs">
+        ${renderSalesSubBar('match')}
+        <div id="match-role-filter-bar" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           ${['全部', '全泡', '出案', '出客'].map((r) => `
-            <button data-act="match-role" data-val="${r}" class="px-2.5 py-1 rounded-full font-semibold ${ui.matchRoleFilter === r ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${r === '全部' ? '全部角色' : r}</button>
+            <button data-act="match-role" data-val="${r}" ${ui.matchRoleFilter === r ? 'data-active="true"' : ''} class="px-2.5 py-1 rounded-full font-semibold shrink-0 whitespace-nowrap ${ui.matchRoleFilter === r ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${r === '全部' ? '全部角色' : r}</button>
           `).join('')}
+        </div>
+        <div id="match-src-filter-bar" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           ${['全部', ...LISTING_SOURCES].map((s) => `
-            <button data-act="match-src" data-val="${s}" class="px-2.5 py-1 rounded-full font-semibold ${ui.matchSourceFilter === s ? 'bg-[var(--foreground)] text-[var(--background)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${s === '全部' ? '全部房源' : `${s}案`}</button>
+            <button data-act="match-src" data-val="${s}" ${ui.matchSourceFilter === s ? 'data-active="true"' : ''} class="px-2.5 py-1 rounded-full font-semibold shrink-0 whitespace-nowrap ${ui.matchSourceFilter === s ? 'bg-[var(--foreground)] text-[var(--background)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${s === '全部' ? '全部房源' : `${s}案`}</button>
           `).join('')}
         </div>
         <div class="flex flex-wrap items-center gap-3">
@@ -48,7 +58,6 @@ function renderMatchPanel() {
           </label>
         </div>
       </div>
-      <div class="text-xs text-[var(--muted-foreground)]">依配對分數由高到低排序；預設僅顯示 ≥ 70 分，已自動排除非個人×非個人、住宅買方之土地／車位案及低於預算 50% 案件。點買方名稱可直接編輯購屋需求單。</div>
 
       ${list.length === 0 ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-6 text-center text-sm text-[var(--muted-foreground)]">目前沒有符合篩選條件的配對。</div>` : list.map((m) => {
         const offers = m.match ? db.offerHistory.filter((o) => o.matchId === m.match.id) : [];
@@ -143,8 +152,9 @@ function renderListingPanel() {
 
   return `
     <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-20 md:h-[calc(100vh-6.5rem)] md:flex md:flex-col ${ui.mobileDetailOpen ? 'hidden md:flex' : 'flex flex-col'}">
-        <div class="list-sticky-head shrink-0 pt-0.5 pb-2 space-y-2 border-b border-[var(--card-border)]">
+      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-[68px] md:h-[calc(100vh-5.25rem)] md:flex md:flex-col ${ui.mobileDetailOpen ? 'hidden md:flex' : 'flex flex-col'}">
+        <div class="list-sticky-head shrink-0 -mx-3 px-3 sm:-mx-5 sm:px-5 md:mx-0 md:px-0 -mt-1.5 md:mt-0 pt-1.5 md:pt-0 pb-2 space-y-2 border-b border-[var(--card-border)]">
+          ${renderSalesSubBar('listing')}
           <div class="flex items-center gap-1.5">
             <input id="search-sales" type="search" value="${esc(ui.searchSales)}" placeholder="關鍵字  空白分隔..." class="flex-1 min-w-0 bg-[var(--card)]" />
             <button type="button" data-act="toggle-listing-filter" class="px-2.5 py-2 rounded-lg text-xs font-bold shrink-0 whitespace-nowrap border ${advFilterCount > 0 || ui.listingFilterOpen ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]' : 'bg-[var(--card)] border-[var(--border)] text-[var(--foreground)] hover:border-[var(--primary)]'}">篩選${advFilterCount > 0 ? ` (${advFilterCount})` : ''}</button>
@@ -202,7 +212,7 @@ function renderListingPanel() {
         </div>
       </div>
 
-      <div data-scroll-box="detail" class="md:col-span-7 lg:col-span-8 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
+      <div data-scroll-box="detail" class="md:col-span-7 lg:col-span-8 md:sticky md:top-[68px] md:max-h-[calc(100vh-5.25rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
         ${!sel ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">請選取一筆庫存房源</div>` : `
           <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-5">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -527,28 +537,32 @@ const DEV_ST_CLS = {
   '已放棄／暫緩': 'tint-muted',
 };
 
+function renderDevSubBar(sub, visibleCommCount) {
+  const commCount = typeof visibleCommCount === 'number'
+    ? visibleCommCount
+    : (ui.commShowGeneral ? db.communities.length : db.communities.filter(isActiveManagedCommunity).length);
+  return `
+    <div class="flex flex-wrap items-center justify-between gap-1.5">
+      <div class="inline-flex bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5 shrink-0">
+        <button data-act="dev-sub" data-sub="devCase" class="px-2.5 sm:px-3 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${sub === 'devCase' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">開發 (${db.devCases.length})</button>
+        <button data-act="dev-sub" data-sub="comm" class="px-2.5 sm:px-3 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${sub === 'comm' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">經營 (${commCount})</button>
+      </div>
+      ${sub === 'devCase' ? `<button data-act="open-new-dev" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增開發</button>` : ''}
+      ${sub === 'comm' ? `<button data-act="open-new-comm" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增社區</button>` : ''}
+    </div>
+  `;
+}
+
 function renderDev() {
   const sub = ui.devSub === 'comm' ? 'comm' : 'devCase';
   if (ui.devSub !== sub) ui.devSub = sub;
   const visibleCommCount = ui.commShowGeneral
     ? db.communities.length
     : db.communities.filter(isActiveManagedCommunity).length;
-  return `
-    <div class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="inline-flex bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5">
-          <button data-act="dev-sub" data-sub="devCase" class="px-3 py-1.5 rounded-md text-xs font-semibold ${sub === 'devCase' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">開發 (${db.devCases.length})</button>
-          <button data-act="dev-sub" data-sub="comm" class="px-3 py-1.5 rounded-md text-xs font-semibold ${sub === 'comm' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">經營 (${visibleCommCount})</button>
-        </div>
-        ${sub === 'devCase' ? `<button data-act="open-new-dev" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">＋ 新增開發</button>` : ''}
-        ${sub === 'comm' ? `<button data-act="open-new-comm" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">＋ 新增社區</button>` : ''}
-      </div>
-      ${sub === 'devCase' ? renderDevCasePanel() : renderCommPanel()}
-    </div>
-  `;
+  return sub === 'devCase' ? renderDevCasePanel(visibleCommCount) : renderCommPanel(visibleCommCount);
 }
 
-function renderDevCasePanel() {
+function renderDevCasePanel(visibleCommCount) {
   const advFilterCount = (ui.devTypeFilter !== '全部' ? 1 : 0) + (ui.devParkFilter !== '全部' ? 1 : 0);
   const matchesBase = (d) => {
     if (ui.devStFilter !== '全部' && d.status !== ui.devStFilter) return false;
@@ -602,8 +616,9 @@ function renderDevCasePanel() {
 
   return `
     <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-20 md:h-[calc(100vh-6.5rem)] md:flex md:flex-col ${ui.mobileDetailOpen ? 'hidden md:flex' : 'flex flex-col'}">
-        <div class="list-sticky-head shrink-0 pt-0.5 pb-2 space-y-2 border-b border-[var(--card-border)]">
+      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-[68px] md:h-[calc(100vh-5.25rem)] md:flex md:flex-col ${ui.mobileDetailOpen ? 'hidden md:flex' : 'flex flex-col'}">
+        <div class="list-sticky-head shrink-0 -mx-3 px-3 sm:-mx-5 sm:px-5 md:mx-0 md:px-0 -mt-1.5 md:mt-0 pt-1.5 md:pt-0 pb-2 space-y-2 border-b border-[var(--card-border)]">
+          ${renderDevSubBar('devCase', visibleCommCount)}
           <div class="flex items-center gap-1.5">
             <input id="search-dev-case" type="search" value="${esc(ui.searchDev)}" placeholder="多關鍵字  空白分隔..." class="flex-1 min-w-0 bg-[var(--card)]" />
             <button type="button" data-act="toggle-dev-filter" class="px-2.5 py-2 rounded-lg text-xs font-bold shrink-0 whitespace-nowrap border ${advFilterCount > 0 || ui.devFilterOpen ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]' : 'bg-[var(--card)] border-[var(--border)] text-[var(--foreground)] hover:border-[var(--primary)]'}">篩選${advFilterCount > 0 ? ` (${advFilterCount})` : ''}</button>
@@ -666,7 +681,7 @@ function renderDevCasePanel() {
         </div>
       </div>
 
-      <div data-scroll-box="detail" class="md:col-span-7 lg:col-span-8 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
+      <div data-scroll-box="detail" class="md:col-span-7 lg:col-span-8 md:sticky md:top-[68px] md:max-h-[calc(100vh-5.25rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
         ${!sel ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">請選取或新增一筆開發物件</div>` : `
           <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-5">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1109,7 +1124,7 @@ function renderHousePanel() {
   `;
 }
 
-function renderCommPanel() {
+function renderCommPanel(visibleCommCount) {
   const managedComms = db.communities.filter(isActiveManagedCommunity);
   const hiddenGeneralCount = db.communities.length - managedComms.length;
   const baseComms = ui.commShowGeneral ? db.communities : managedComms;
@@ -1127,8 +1142,9 @@ function renderCommPanel() {
 
   return `
     <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-20 md:h-[calc(100vh-6.5rem)] md:flex md:flex-col ${ui.mobileDetailOpen ? 'hidden md:flex' : 'flex flex-col'}">
-        <div class="list-sticky-head shrink-0 pt-0.5 pb-2 space-y-2 border-b border-[var(--card-border)]">
+      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-[68px] md:h-[calc(100vh-5.25rem)] md:flex md:flex-col ${ui.mobileDetailOpen ? 'hidden md:flex' : 'flex flex-col'}">
+        <div class="list-sticky-head shrink-0 -mx-3 px-3 sm:-mx-5 sm:px-5 md:mx-0 md:px-0 -mt-1.5 md:mt-0 pt-1.5 md:pt-0 pb-2 space-y-2 border-b border-[var(--card-border)]">
+          ${renderDevSubBar('comm', visibleCommCount)}
           <input id="search-comm" type="search" value="${esc(ui.searchComm)}" placeholder="關鍵字  空白分隔..." class="bg-[var(--card)]" />
           <div class="flex items-center justify-between gap-2 px-1 text-xs text-[var(--muted-foreground)]">
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
@@ -1157,7 +1173,7 @@ function renderCommPanel() {
           }).join('')}
         </div>
       </div>
-      <div data-scroll-box="detail" class="md:col-span-7 lg:col-span-8 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
+      <div data-scroll-box="detail" class="md:col-span-7 lg:col-span-8 md:sticky md:top-[68px] md:max-h-[calc(100vh-5.25rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
         ${!sel ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">請選取或新增一筆社區／單位</div>` : `
           <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-5">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1374,8 +1390,8 @@ function renderRel() {
 
   return `
     <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-20 md:h-[calc(100vh-6.5rem)] md:flex md:flex-col ${ui.mobileDetailOpen ? 'hidden md:flex' : 'flex flex-col'}">
-        <div class="list-sticky-head shrink-0 pt-0.5 pb-2 space-y-2 border-b border-[var(--card-border)]">
+      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-[68px] md:h-[calc(100vh-5.25rem)] md:flex md:flex-col ${ui.mobileDetailOpen ? 'hidden md:flex' : 'flex flex-col'}">
+        <div class="list-sticky-head shrink-0 -mx-3 px-3 sm:-mx-5 sm:px-5 md:mx-0 md:px-0 -mt-1.5 md:mt-0 pt-1.5 md:pt-0 pb-2 space-y-2 border-b border-[var(--card-border)]">
           <div class="flex items-center gap-1.5">
             <input id="search-rel" type="search" value="${esc(ui.searchRel)}" placeholder="關鍵字  空白分隔..." class="flex-1 min-w-0 bg-[var(--card)]" />
             <button data-act="open-new-contact" class="px-3 py-2 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增關係</button>
@@ -1414,7 +1430,7 @@ function renderRel() {
         </div>
       </div>
 
-      <div data-scroll-box="detail" class="md:col-span-7 lg:col-span-8 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
+      <div data-scroll-box="detail" class="md:col-span-7 lg:col-span-8 md:sticky md:top-[68px] md:max-h-[calc(100vh-5.25rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
           ${!sel ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">請選取或新增一位關係人</div>` : `
             <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-4">
               <div class="flex flex-wrap items-center justify-between gap-2">
@@ -3860,7 +3876,7 @@ function updateNav() {
   });
 }
 
-const HORIZONTAL_SCROLL_BAR_IDS = ['rel-filter-bar', 'listing-src-filter-bar', 'listing-st-filter-bar', 'dev-src-filter-bar', 'dev-st-filter-bar'];
+const HORIZONTAL_SCROLL_BAR_IDS = ['match-role-filter-bar', 'match-src-filter-bar', 'rel-filter-bar', 'listing-src-filter-bar', 'listing-st-filter-bar', 'dev-src-filter-bar', 'dev-st-filter-bar'];
 
 let __lastRenderedTabKey = '';
 
