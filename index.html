@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="robots" content="noindex, nofollow, noarchive, nosnippet" />
+  <meta name="googlebot" content="noindex, nofollow" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="C.C.LIN CRM" />
+  <meta name="theme-color" content="#006837" />
+  <title>C.C.LIN.房仲作業系統 v1.0.20</title>
+  <!-- 桌面捷徑圖示 -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='40' fill='%23006837'/%3E%3Ctext x='50%25' y='54%25' text-anchor='middle' dominant-baseline='middle' fill='%23ffffff' font-family='-apple-system, BlinkMacSystemFont, sans-serif' font-size='56' font-weight='800' letter-spacing='-1'%3ECRM%3C/text%3E%3C/svg%3E" />
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='40' fill='%23006837'/%3E%3Ctext x='50%25' y='54%25' text-anchor='middle' dominant-baseline='middle' fill='%23ffffff' font-family='-apple-system, BlinkMacSystemFont, sans-serif' font-size='56' font-weight='800' letter-spacing='-1'%3ECRM%3C/text%3E%3C/svg%3E" />
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body class="hb-theme bg-[var(--background)] text-[var(--foreground)] antialiased min-h-screen flex flex-col">
+
+  <!-- Header -->
+  <header class="sticky top-0 z-30 bg-[var(--card)] border-b border-[var(--border)] shadow-[0_4px_16px_rgba(0,0,0,0.03)]">
+    <div class="max-w-7xl mx-auto px-3 sm:px-5 py-2 sm:py-2.5 flex items-center justify-between gap-2">
+      <div class="min-w-0 flex items-center gap-2 sm:gap-2.5">
+        <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-[12px] bg-[var(--primary)] text-[var(--primary-foreground)] flex items-center justify-center font-extrabold text-[10px] sm:text-[11px] tracking-tight shrink-0 shadow-sm">CRM</div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5 min-w-0 leading-tight">
+            <span class="sm:hidden font-bold text-sm text-[var(--foreground)] whitespace-nowrap">C.C.LIN CRM</span>
+            <span class="hidden sm:inline font-bold text-base truncate text-[var(--foreground)]">C.C.LIN.房仲作業系統</span>
+            <span class="text-[11px] sm:text-xs font-bold px-1.5 py-0.5 rounded-md tint-primary shrink-0">v1.0.20</span>
+          </div>
+          <div class="flex items-center gap-1.5 text-[11px] sm:text-xs text-[var(--muted-foreground)] leading-tight mt-0.5">
+            <span id="save-dot" class="inline-block w-2 h-2 rounded-full bg-[var(--accent)] shrink-0"></span>
+            <span id="save-status" class="truncate">已自動存檔・本機模式</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Desktop 4 Main Tabs -->
+      <nav class="hidden md:flex items-center gap-1 bg-[var(--background)] p-1 rounded-[14px] border border-[var(--border)]">
+        <button data-tab="today" class="nav-btn px-3.5 py-1.5 rounded-[12px] text-xs font-semibold transition whitespace-nowrap">1. 今日</button>
+        <button data-tab="sales" class="nav-btn px-3.5 py-1.5 rounded-[12px] text-xs font-semibold transition whitespace-nowrap">2. 銷售</button>
+        <button data-tab="dev" class="nav-btn px-3.5 py-1.5 rounded-[12px] text-xs font-semibold transition whitespace-nowrap">3. 開發</button>
+        <button data-tab="rel" class="nav-btn px-3.5 py-1.5 rounded-[12px] text-xs font-semibold transition whitespace-nowrap">4. 關係</button>
+      </nav>
+
+      <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <button id="btn-report-top" class="px-2 sm:px-2.5 py-1.5 rounded-[12px] text-xs font-semibold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] whitespace-nowrap">📊 報表</button>
+        <button id="btn-data-modal" class="px-2 sm:px-2.5 py-1.5 rounded-[12px] text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] hover:bg-[var(--primary-light)] whitespace-nowrap"><span class="sm:hidden">☁ 雲端</span><span class="hidden sm:inline">☁ 雲端／備份</span></button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main id="app-main" class="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-5 pt-3.5 pb-20 md:pb-10"></main>
+
+  <!-- Mobile Bottom 4 Tabs -->
+  <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--card)] border-t border-[var(--border)] safe-bottom shadow-[0_-4px_16px_rgba(0,0,0,0.04)]">
+    <div class="grid grid-cols-4 px-1 pt-1.5">
+      <button data-tab="today" class="mob-nav-btn flex flex-col items-center gap-0.5 py-1 rounded-[12px] text-xs font-medium relative">
+        <span class="text-base leading-none">☀</span><span>今日</span>
+        <span id="mob-p0-badge" class="hidden absolute top-0.5 right-3 min-w-[16px] h-4 px-1 rounded-full bg-[var(--error)] text-[var(--primary-foreground)] text-xs leading-4 text-center font-bold"></span>
+      </button>
+      <button data-tab="sales" class="mob-nav-btn flex flex-col items-center gap-0.5 py-1 rounded-[12px] text-xs font-medium">
+        <span class="text-base leading-none">⇄</span><span>銷售</span>
+      </button>
+      <button data-tab="dev" class="mob-nav-btn flex flex-col items-center gap-0.5 py-1 rounded-[12px] text-xs font-medium">
+        <span class="text-base leading-none">⌂</span><span>開發</span>
+      </button>
+      <button data-tab="rel" class="mob-nav-btn flex flex-col items-center gap-0.5 py-1 rounded-[12px] text-xs font-medium">
+        <span class="text-base leading-none">☺</span><span>關係</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Presentation Read-Only Root -->
+  <div id="presentation-root" class="hidden min-h-screen bg-[var(--background)] text-[var(--foreground)]"></div>
+
+  <!-- Modal -->
+  <div id="modal-root" class="hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div id="modal-backdrop" class="fixed inset-0 bg-black/45 backdrop-blur-[1px]"></div>
+    <div id="modal-box" class="relative z-10 w-full sm:max-w-xl max-h-[90vh] overflow-y-auto bg-[var(--card)] border border-[var(--border)] rounded-t-2xl sm:rounded-2xl shadow-2xl animate-sheet p-4 sm:p-5"></div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="hidden fixed top-16 left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-full bg-[var(--foreground)] text-[var(--background)] text-xs font-semibold shadow-lg whitespace-nowrap"></div>
+
+  <!-- File Import -->
+  <input id="file-import" type="file" accept=".json,application/json" class="hidden" />
+
+
+  <script src="./js/sync.js"></script>
+  <script src="./js/today.js"></script>
+  <script src="./js/timeline.js"></script>
+  <script src="./js/pages.js"></script>
+  <script src="./js/report.js"></script>
+</body>
+</html>

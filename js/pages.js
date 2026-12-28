@@ -1,0 +1,4178 @@
+// C.C.LIN.房仲作業系統 v1.0.20 — 核心分頁（銷售、開發、關係）、各類業務 Modal 與主畫面事件綁定
+
+// =========================================================================
+// 8. Render: 2. 銷售 (配對 / 庫存房源 Listing；買方需求統一由「4. 關係」維護)
+// =========================================================================
+function renderSales() {
+  const sub = ui.salesSub === 'listing' ? 'listing' : 'match';
+  if (ui.salesSub !== sub) ui.salesSub = sub;
+  return `
+    <div class="space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="inline-flex bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5">
+          <button data-act="sales-sub" data-sub="match" class="px-3 py-1.5 rounded-md text-xs font-semibold ${sub === 'match' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">配對</button>
+          <button data-act="sales-sub" data-sub="listing" class="px-3 py-1.5 rounded-md text-xs font-semibold ${sub === 'listing' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">庫存房源 (${db.listings.length})</button>
+        </div>
+        ${sub === 'listing' ? `<div class="flex flex-wrap items-center gap-1.5"><button data-act="open-master-sync" class="px-3 py-1.5 text-xs font-bold tint-primary border border-primary-soft rounded-xl">📥 從總表同步</button><button data-act="open-new-listing" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">＋ 新增庫存</button></div>` : ''}
+      </div>
+      ${sub === 'match' ? renderMatchPanel() : renderListingPanel()}
+    </div>
+  `;
+}
+
+function renderMatchPanel() {
+  let list = evaluateDynamicMatches();
+  if (ui.matchRoleFilter !== '全部') list = list.filter((x) => x.role === ui.matchRoleFilter);
+  if (ui.matchSourceFilter !== '全部') list = list.filter((x) => x.listing.source === ui.matchSourceFilter);
+  if (!ui.matchShowSkipped) list = list.filter((x) => x.stage !== '跳過');
+  const lowScoreCount = list.filter((x) => x.score < 70).length;
+  if (!ui.matchShowLowScore) list = list.filter((x) => x.score >= 70);
+
+  return `
+    <div class="space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex flex-wrap items-center gap-1.5">
+          ${['全部', '全泡', '出案', '出客'].map((r) => `
+            <button data-act="match-role" data-val="${r}" class="px-2.5 py-1 rounded-full font-semibold ${ui.matchRoleFilter === r ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${r === '全部' ? '全部角色' : r}</button>
+          `).join('')}
+          ${['全部', ...LISTING_SOURCES].map((s) => `
+            <button data-act="match-src" data-val="${s}" class="px-2.5 py-1 rounded-full font-semibold ${ui.matchSourceFilter === s ? 'bg-[var(--foreground)] text-[var(--background)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${s === '全部' ? '全部房源' : `${s}案`}</button>
+          `).join('')}
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="inline-flex items-center gap-1.5 text-[var(--muted-foreground)] cursor-pointer select-none whitespace-nowrap">
+            <input id="chk-low-match" type="checkbox" ${ui.matchShowLowScore ? 'checked' : ''} class="w-auto accent-[var(--primary)]" />顯示低分 (&lt;70)${lowScoreCount > 0 ? ` (${lowScoreCount})` : ''}
+          </label>
+          <label class="inline-flex items-center gap-1.5 text-[var(--muted-foreground)] cursor-pointer select-none whitespace-nowrap">
+            <input id="chk-skip-match" type="checkbox" ${ui.matchShowSkipped ? 'checked' : ''} class="w-auto accent-[var(--primary)]" />含已跳過
+          </label>
+        </div>
+      </div>
+      <div class="text-xs text-[var(--muted-foreground)]">依配對分數由高到低排序；預設僅顯示 ≥ 70 分，已自動排除非個人×非個人、住宅買方之土地／車位案及低於預算 50% 案件。點買方名稱可直接編輯購屋需求單。</div>
+
+      ${list.length === 0 ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-6 text-center text-sm text-[var(--muted-foreground)]">目前沒有符合篩選條件的配對。</div>` : list.map((m) => {
+        const offers = m.match ? db.offerHistory.filter((o) => o.matchId === m.match.id) : [];
+        return `
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="px-2 py-0.5 rounded-full text-xs font-bold ${ROLE_CLS[m.role]}">${m.role}</span>
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${SRC_CLS[m.listing.source]}">${m.listing.source}案</span>
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${m.fitCls}">${m.fitTier} (${m.score})</span>
+                ${m.isPriceDropNewFit ? `<span class="px-2 py-0.5 rounded-full text-xs font-bold tint-error">降價新符合！</span>` : ''}
+              </div>
+              <span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-muted">${esc(m.stage)}</span>
+            </div>
+
+            <div class="text-sm leading-snug">
+              <button data-act="jump-entity" data-type="demand" data-id="${m.demand.id}" class="font-bold hover:text-[var(--primary)]">${esc(m.buyer?.name || '買方')}</button>
+              <span class="text-[var(--muted-foreground)] text-xs">（${m.demand.source}・預算 ${m.demand.budgetMax}萬・${m.demand.parkingPref}）</span>
+              <span class="mx-1.5 text-[var(--muted-foreground)]">⇄</span>
+              <button data-act="jump-entity" data-type="listing" data-id="${m.listing.id}" class="font-bold hover:text-[var(--primary)]">${esc(m.house.title)}</button>
+              <span class="text-[var(--muted-foreground)] text-xs">（開價 ${m.listing.priceAsk}萬・${m.house.parkingType}）</span>
+            </div>
+
+            <div class="text-xs flex flex-wrap gap-x-2.5 gap-y-1">
+              ${m.reasons.map((x) => `<span class="text-[var(--success)]">✓ ${esc(x)}</span>`).join('')}
+              ${m.warns.map((x) => `<span class="text-[var(--warning)]">⚠ ${esc(x)}</span>`).join('')}
+            </div>
+
+            ${offers.length ? `
+              <div class="p-2 rounded-lg bg-[var(--background)] border border-[var(--card-border)] text-xs">
+                最新出價：<b>${offers[offers.length - 1].offerPrice} 萬</b>（${offers[offers.length - 1].offerType}・${offers[offers.length - 1].result}）${offers[offers.length - 1].counterPrice ? `｜屋主還價 ${offers[offers.length - 1].counterPrice} 萬` : ''}
+              </div>
+            ` : ''}
+
+            <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--card-border)]">
+              ${['已推薦', '已預約帶看', '已帶看', '有興趣', '跳過'].map((st) => `
+                <button data-act="set-match-stage" data-listing="${m.listing.id}" data-demand="${m.demand.id}" data-stage="${st}" class="px-2.5 py-1 rounded-lg text-xs font-semibold ${m.stage === st ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'border border-[var(--border)] text-[var(--muted-foreground)] hover:border-[var(--primary)]'}">${st}</button>
+              `).join('')}
+              <button data-act="open-offer-modal" data-listing="${m.listing.id}" data-demand="${m.demand.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-warning border border-warning-soft ml-auto">＋ 出價／斡旋</button>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderListingPanel() {
+  const advFilterCount = (ui.listingTypeFilter !== '全部' ? 1 : 0) + (ui.listingParkFilter !== '全部' ? 1 : 0);
+  const matchesBase = (l) => {
+    if (ui.listingStFilter !== '全部' && l.status !== ui.listingStFilter) return false;
+    const h = getHouse(l.houseId);
+    if (ui.listingTypeFilter !== '全部' && (h?.buildingType || '') !== ui.listingTypeFilter) return false;
+    if (!matchesParkingFilter(h?.parkingType, ui.listingParkFilter)) return false;
+    const fullAddr = `${h?.city || ''}${h?.district || ''}${h?.addressRaw || ''}`;
+    return matchMultiKeywords([
+      h?.title,
+      h?.city,
+      h?.district,
+      h?.addressRaw,
+      fullAddr,
+      h?.buildingRegNo,
+      h?.buildingType,
+      h?.parkingType,
+      h?.parkingNote,
+      l.contractType,
+      l.externalRef,
+      l.source,
+      l.viewingRule,
+      l.internalNote,
+    ], ui.searchSales);
+  };
+  const baseMatches = db.listings.filter(matchesBase);
+  const srcCounts = { 全部: baseMatches.length };
+  LISTING_SOURCES.forEach((s) => {
+    srcCounts[s] = baseMatches.filter((l) => l.source === s).length;
+  });
+  const filtered = ui.listingSrcFilter === '全部'
+    ? baseMatches
+    : baseMatches.filter((l) => l.source === ui.listingSrcFilter);
+  const sel = getListing(ui.selectedListingId) || filtered[0] || null;
+  const selHouse = sel ? getHouse(sel.houseId) : null;
+  const selComm = selHouse?.communityId ? getComm(selHouse.communityId) : null;
+  const selLinkedDev = selHouse ? db.devCases.find((d) => d.houseId === selHouse.id) : null;
+  const phList = sel ? db.priceHistory.filter((p) => p.listingId === sel.id).sort((a, b) => b.changedAt.localeCompare(a.changedAt)) : [];
+  const srcAgent = sel?.sourceRefId ? getContact(sel.sourceRefId) : null;
+  const selSyncProt = sel ? isListingSyncProtected(sel) : { protected: false, reasons: [] };
+  const listingMatches = sel
+    ? db.matches.filter((m) => m.listingId === sel.id && m.stage !== '跳過')
+    : [];
+  const SOURCE_LABELS = { '個人': '個人案', '公司': '公司案', '配案': '配案' };
+
+  return `
+    <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 space-y-2 ${ui.mobileDetailOpen ? 'hidden md:block' : 'block'}">
+        <div class="flex items-center gap-1.5">
+          <input id="search-sales" type="search" value="${esc(ui.searchSales)}" placeholder="關鍵字  空白分隔..." class="flex-1 min-w-0 bg-[var(--card)]" />
+          <button type="button" data-act="toggle-listing-filter" class="px-2.5 py-2 rounded-lg text-xs font-bold shrink-0 whitespace-nowrap border ${advFilterCount > 0 || ui.listingFilterOpen ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]' : 'bg-[var(--card)] border-[var(--border)] text-[var(--foreground)] hover:border-[var(--primary)]'}">篩選${advFilterCount > 0 ? ` (${advFilterCount})` : ''}</button>
+        </div>
+        ${ui.listingFilterOpen ? `
+          <div class="p-2.5 rounded-xl bg-[var(--card)] border border-primary-soft space-y-2 text-xs">
+            <div class="grid grid-cols-2 gap-2">
+              <label class="space-y-1 block">
+                <span class="text-[var(--muted-foreground)] font-semibold">建築類型</span>
+                <select id="sel-list-type-filter">
+                  <option value="全部" ${ui.listingTypeFilter === '全部' ? 'selected' : ''}>全部</option>
+                  ${BUILDING_TYPES.map((t) => `<option value="${esc(t)}" ${ui.listingTypeFilter === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+                </select>
+              </label>
+              <label class="space-y-1 block">
+                <span class="text-[var(--muted-foreground)] font-semibold">車位條件</span>
+                <select id="sel-list-park-filter">
+                  ${PARKING_FILTER_OPTIONS.map((p) => `<option value="${esc(p)}" ${ui.listingParkFilter === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+                </select>
+              </label>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] text-[var(--muted-foreground)]">符合條件：${filtered.length} 筆</span>
+              <button type="button" data-act="clear-listing-filter" class="text-xs font-semibold text-[var(--primary)] hover:underline">清除篩選</button>
+            </div>
+          </div>
+        ` : ''}
+        <div id="listing-src-filter-bar" class="flex gap-1.5 overflow-x-auto no-scrollbar">
+          ${['全部', ...LISTING_SOURCES].map((s) => `<button data-act="list-src" data-val="${s}" ${ui.listingSrcFilter === s ? 'data-active="true"' : ''} class="px-2.5 py-1 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap ${ui.listingSrcFilter === s ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${s} (${srcCounts[s] ?? 0})</button>`).join('')}
+        </div>
+        <div id="listing-st-filter-bar" class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          ${['全部', ...LISTING_STATUSES].map((s) => `<button data-act="list-st" data-val="${s}" ${ui.listingStFilter === s ? 'data-active="true"' : ''} class="px-2.5 py-1 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap ${ui.listingStFilter === s ? 'bg-[var(--foreground)] text-[var(--background)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${s}</button>`).join('')}
+        </div>
+        ${filtered.map((l) => {
+          const h = getHouse(l.houseId);
+          const active = sel?.id === l.id;
+          return `
+            <button data-act="sel-listing" data-id="${l.id}" class="w-full text-left bg-[var(--card)] border rounded-xl p-3 space-y-1 transition ${active ? 'border-[var(--primary)] ring-1 ring-[var(--primary)]' : 'border-[var(--border)] card-hover'}">
+              <div class="flex items-center justify-between gap-2">
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${SRC_CLS[l.source]}">${l.source}</span>
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${LISTING_ST_CLS[l.status]}">${l.status}</span>
+              </div>
+              <div class="font-bold text-sm truncate">${esc(h?.title || l.houseId)}</div>
+              <div class="text-xs text-[var(--muted-foreground)] flex flex-wrap gap-x-2">
+                <span class="font-bold text-[var(--foreground)]">${l.priceAsk} 萬</span>
+                <span>${calcUnitPrice(l.priceAsk, h?.pingTotal)}</span>
+                <span>${h?.parkingType || '無'}車位</span>
+                ${hasCoexistenceConflict(l.houseId) ? `<span class="text-[var(--warning)] font-bold">⚠ 並存開發</span>` : ''}
+              </div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+
+      <div class="md:col-span-7 lg:col-span-8 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
+        ${!sel ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">請選取一筆庫存房源</div>` : `
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <button data-act="mobile-back" class="md:hidden text-xs font-semibold text-[var(--primary)]">← 返回</button>
+              <div class="flex flex-wrap gap-1.5 ml-auto">
+                <button data-act="open-share-preview" data-id="${sel.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] hover:border-[var(--primary)]">配案分享預覽</button>
+                <button data-act="open-price-change" data-id="${sel.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold tint-primary">調價紀錄</button>
+                <button data-act="quick-log" data-type="listing" data-id="${sel.id}" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">＋ 互動</button>
+                <button data-act="open-del-entity" data-type="listing" data-id="${sel.id}" class="px-2.5 py-1.5 text-xs font-semibold btn-danger-outline">刪除</button>
+              </div>
+            </div>
+
+            ${renderConflictBanner(sel.houseId)}
+
+            <!-- 第一段：上方｜基本資料 -->
+            <section class="space-y-3">
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">基本資料</span>
+                <span class="px-2 py-0.5 rounded-full text-xs font-bold ${SRC_CLS[sel.source]}">${SOURCE_LABELS[sel.source] || sel.source}</span>
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${LISTING_ST_CLS[sel.status]}">${sel.status}</span>
+              </div>
+              <div>
+                <div class="text-lg font-bold">${esc(selHouse?.title || '')}</div>
+                <div class="text-xs text-[var(--muted-foreground)] mt-0.5">${esc(selHouse?.city || '台北市')}${esc(selHouse?.district || '')} ${esc(selHouse?.addressRaw || '')} · ${esc(selHouse?.buildingType || '')} · 權狀 ${selHouse?.pingTotal || 0} 坪（主建 ${selHouse?.pingMain || 0} 坪）· ${selHouse?.parkingType || '無'}車位</div>
+              </div>
+
+              <!-- 案件來源單選標籤 -->
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <span class="text-[var(--muted-foreground)] font-semibold">案件來源：</span>
+                <div class="inline-flex rounded-xl bg-[var(--background)] border border-[var(--border)] p-0.5 gap-1">
+                  ${LISTING_SOURCES.map((src) => `
+                    <button type="button" data-act="set-listing-source" data-id="${sel.id}" data-val="${src}" class="px-3 py-1 rounded-lg text-xs font-bold transition ${sel.source === src ? 'bg-[var(--primary)] text-[var(--primary-foreground)] shadow-sm' : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'}">${SOURCE_LABELS[src]}</button>
+                  `).join('')}
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                  <span>銷售狀態</span>
+                  <select data-bind="listings:${sel.id}:status">${LISTING_STATUSES.map((s) => `<option value="${s}" ${sel.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+                </label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                  <span>委託類型</span>
+                  <select data-bind="listings:${sel.id}:contractType">${CONTRACT_TYPES.map((s) => `<option value="${s}" ${sel.contractType === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+                </label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                  <span>委託到期日</span>
+                  <input data-bind="listings:${sel.id}:contractEnd" type="date" value="${esc(sel.contractEnd || '')}" />
+                </label>
+
+                <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] col-span-2 sm:col-span-3 space-y-1.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div class="text-xs text-[var(--muted-foreground)]">目前開價（原始 ${sel.priceAskOriginal}萬）</div>
+                      <div class="font-bold text-base">${sel.priceAsk} 萬 <span class="text-xs font-normal text-[var(--primary)]">${calcUnitPrice(sel.priceAsk, selHouse?.pingTotal)}</span></div>
+                    </div>
+                    <label class="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer select-none px-2.5 py-1 rounded-lg border ${sel.priceLocked ? 'border-[var(--primary)] bg-[var(--primary-light)] text-[var(--primary)]' : 'border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)]'}">
+                      <input type="checkbox" data-act="toggle-listing-lock" data-id="${sel.id}" class="accent-[var(--primary)]" ${sel.priceLocked ? 'checked' : ''} />
+                      <span>🔒 鎖定開價與到期日</span>
+                    </label>
+                  </div>
+                  ${sel.source === '個人' ? `
+                    <div class="text-[11px] font-semibold text-[var(--primary)] bg-[var(--primary-light)]/70 px-2.5 py-1 rounded-lg">
+                      🔒 個人案已受保護，總表同步不會覆蓋開價與到期日
+                    </div>
+                  ` : (selSyncProt.protected ? `
+                    <div class="text-[11px] font-semibold text-[var(--primary)] bg-[var(--primary-light)]/70 px-2.5 py-1 rounded-lg">
+                      🔒 已受同步保護（${esc(selSyncProt.reasons.join('、'))}）
+                    </div>
+                  ` : '')}
+                </div>
+
+                <div class="p-2.5 rounded-lg bg-[var(--background)] border border-error-soft col-span-2 sm:col-span-3 space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span class="font-bold text-[var(--error)]">🔒 內部參考底價（僅自己可見）</span>
+                    <button data-act="toggle-bottom-price" class="underline text-[var(--error)] font-semibold">${ui.showBottomPrice ? '隱藏' : '顯示與編輯'}</button>
+                  </div>
+                  ${ui.showBottomPrice ? `
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                        <span>參考底價（萬）</span>
+                        <input data-bind="listings:${sel.id}:priceBottom" type="number" step="any" value="${sel.priceBottom || ''}" placeholder="0 / 未填" />
+                      </label>
+                      <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                        <span>資訊來源</span>
+                        <select data-bind="listings:${sel.id}:priceBottomSource">${BOTTOM_PRICE_SOURCES.map((s) => `<option value="${s}" ${sel.priceBottomSource === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+                      </label>
+                      <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                        <span>資訊可信度</span>
+                        <select data-bind="listings:${sel.id}:priceBottomConfidence">${BOTTOM_PRICE_CONFIDENCE.map((s) => `<option value="${s}" ${sel.priceBottomConfidence === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+                      </label>
+                    </div>
+                    <div class="text-xs text-[var(--muted-foreground)]">此區塊絕不出現在配案分享與對外簡報中。</div>
+                  ` : `
+                    <div class="font-bold text-base">•••• 萬 <span class="text-xs font-normal text-[var(--muted-foreground)] ml-1">來源：${esc(sel.priceBottomSource || '尚未確認')}（${esc(sel.priceBottomConfidence || '待查證')}）</span></div>
+                  `}
+                </div>
+              </div>
+
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                <span>看屋規則／鑰匙／承辦資訊</span>
+                <textarea data-bind="listings:${sel.id}:viewingRule" rows="3" placeholder="例：專任鑰匙在店、提前 2 小時預約...">${esc(sel.viewingRule || '')}</textarea>
+              </label>
+
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                <span class="font-semibold text-[var(--primary)]">🔒 內部備註（僅自己看・不對外分享）</span>
+                <textarea data-bind="listings:${sel.id}:internalNote" rows="2" placeholder="記錄同事提醒、屋況細節、議價空間...">${esc(sel.internalNote || '')}</textarea>
+              </label>
+
+              <div class="space-y-1.5">
+                <div class="font-bold text-xs">調價紀錄（${phList.length}）</div>
+                ${phList.length === 0 ? `<div class="text-xs text-[var(--muted-foreground)]">尚未調價，維持原始開價 ${sel.priceAskOriginal} 萬。</div>` : phList.map((p) => `
+                  <div class="text-xs flex flex-wrap justify-between gap-2 bg-[var(--background)] px-2.5 py-1.5 rounded-lg">
+                    <span><b>${p.changedAt}</b>：${p.oldPrice} 萬 → <b class="${p.newPrice < p.oldPrice ? 'text-[var(--success)]' : 'text-[var(--warning)]'}">${p.newPrice} 萬</b></span>
+                    <span class="text-[var(--muted-foreground)]">${esc(p.reason)}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </section>
+
+            <!-- 第二段：中間｜關聯區 -->
+            <section class="pt-4 border-t border-[var(--card-border)] space-y-3 text-xs">
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">關聯區</span>
+                <span class="text-[var(--muted-foreground)]">房屋主檔 · 承辦與買方 · 所屬社區</span>
+              </div>
+
+              <!-- 關聯區第 1 個：跳回底層「房屋／開發」主檔 -->
+              <div class="p-3 rounded-xl bg-[var(--primary-light)]/45 border border-primary-soft flex flex-wrap items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-[11px] font-semibold text-[var(--primary)]">🏠 房屋／開發主檔</div>
+                  <div class="font-bold text-sm text-[var(--foreground)] truncate mt-0.5">${esc(getHouseDisplayTitle(selHouse))}</div>
+                  <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(getHouseAssetTag(selHouse).full)}${selHouse?.buildingRegNo ? ` · 建號 ${esc(selHouse.buildingRegNo)}` : ''}</div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  ${selLinkedDev ? `<button type="button" data-act="jump-entity" data-type="devCase" data-id="${selLinkedDev.id}" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary whitespace-nowrap">前往房屋／開發頁 →</button>` : ''}
+                  <button type="button" data-act="jump-entity" data-type="house" data-id="${sel.houseId}" data-mode="modal" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--card)] border border-primary-soft text-[var(--primary)] hover:bg-[var(--primary-light)] whitespace-nowrap">檢視／編輯房屋</button>
+                </div>
+              </div>
+
+              <!-- 關聯區第 2 個：承辦窗口 ＋ 買方配對名單 -->
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                  <div class="font-bold text-[var(--foreground)]">🤝 承辦窗口</div>
+                  ${sel.source === '個人' ? `
+                    <div class="text-[var(--muted-foreground)]">目前為個人案，預設承辦人為本人。</div>
+                  ` : `
+                    <select data-bind="listings:${sel.id}:sourceRefId">
+                      <option value="">（尚未指定窗口）</option>
+                      ${db.contacts.map((c) => `<option value="${c.id}" ${sel.sourceRefId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+                    </select>
+                    ${srcAgent ? `<button type="button" data-act="jump-entity" data-type="contact" data-id="${srcAgent.id}" class="inline-flex items-center gap-1 text-[var(--primary)] font-semibold hover:underline">👤 查看 ${esc(srcAgent.name)} →</button>` : ''}
+                  `}
+                </div>
+
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold text-[var(--foreground)]">🎯 買方配對進度（${listingMatches.length}）</span>
+                    <button type="button" data-act="go-sales-match" class="text-[var(--primary)] font-semibold hover:underline">查看配對 →</button>
+                  </div>
+                  ${listingMatches.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚無已追蹤的買方帶看紀錄。</div>` : `
+                    <div class="space-y-1">
+                      ${listingMatches.slice(0, 4).map((m) => {
+                        const dm = getDemand(m.demandId);
+                        const bc = dm ? getContact(dm.buyerContactId) : null;
+                        return `<div class="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
+                          ${bc ? `<button type="button" data-act="jump-entity" data-type="contact" data-id="${bc.id}" class="font-semibold text-[var(--primary)] hover:underline truncate">👤 ${esc(bc.name)}</button>` : `<span class="truncate">買方</span>`}
+                          <span class="px-1.5 py-0.5 rounded tint-primary text-[11px] font-semibold shrink-0">${esc(m.stage)}</span>
+                        </div>`;
+                      }).join('')}
+                    </div>
+                  `}
+                </div>
+              </div>
+
+              <!-- 關聯區第 3 個：自動帶出的所屬社區／鄰里 -->
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="font-bold text-[var(--foreground)]">🏢 所屬社區／鄰里</div>
+                  ${selComm ? `
+                    <div class="text-[var(--muted-foreground)] mt-0.5">${esc(selComm.title)}${selComm.entityType ? `（${esc(selComm.entityType)}）` : ''}${selComm.district ? ` · ${esc(selComm.district)}` : ''}</div>
+                  ` : `<div class="text-[var(--muted-foreground)] mt-0.5">尚未設定所屬社區，可於房屋主檔指定。</div>`}
+                </div>
+                ${selComm ? `<button type="button" data-act="jump-entity" data-type="community" data-id="${selComm.id}" class="px-2.5 py-1 rounded-lg font-semibold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0">前往社區頁 →</button>` : ''}
+              </div>
+            </section>
+
+            <!-- 第三段：下方｜歷史交流 -->
+            ${renderActivityTimeline('listing', sel.id, sel.houseId)}
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+}
+
+function renderDemandPanel() {
+  const sel = getDemand(ui.selectedDemandId) || db.buyerDemands[0] || null;
+  const buyer = sel ? getContact(sel.buyerContactId) : null;
+  return `
+    <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 space-y-2 ${ui.mobileDetailOpen ? 'hidden md:block' : 'block'}">
+        ${db.buyerDemands.map((d) => {
+          const c = getContact(d.buyerContactId);
+          const active = sel?.id === d.id;
+          return `
+            <button data-act="sel-demand" data-id="${d.id}" class="w-full text-left bg-[var(--card)] border rounded-xl p-3 space-y-1 transition ${active ? 'border-[var(--primary)] ring-1 ring-[var(--primary)]' : 'border-[var(--border)] card-hover'}">
+              <div class="flex items-center justify-between gap-2">
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${SRC_CLS[d.source]}">${d.source}</span>
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-muted">${d.status}</span>
+              </div>
+              <div class="font-bold text-sm">${esc(c?.name || d.buyerContactId)}</div>
+              <div class="text-xs text-[var(--muted-foreground)]">預算 ${d.budgetMax}萬（+${d.budgetFlexPct}%）· ${esc(d.prefDistricts.join('/'))} · ${d.parkingPref}</div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+
+      <div class="md:col-span-7 lg:col-span-8 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
+        ${!sel ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">請選取或新增一筆買方需求</div>` : `
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-4">
+            <div class="flex items-center justify-between gap-2">
+              <button data-act="mobile-back" class="md:hidden text-xs font-semibold text-[var(--primary)]">← 返回</button>
+              <div class="flex flex-wrap gap-1.5 ml-auto">
+                <button data-act="jump-entity" data-type="contact" data-id="${sel.buyerContactId}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)]">查看買方 Contact →</button>
+                <button data-act="quick-log" data-type="demand" data-id="${sel.id}" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">＋ 互動</button>
+                <button data-act="open-del-entity" data-type="demand" data-id="${sel.id}" class="px-2.5 py-1.5 text-xs font-semibold btn-danger-outline">刪除</button>
+              </div>
+            </div>
+            <div>
+              <div class="text-lg font-bold">${esc(buyer?.name || '')} 的購屋需求</div>
+              <div class="text-xs text-[var(--muted-foreground)]">需求單與 Contact 分離：成交或失效後封存需求，人脈永久留在「4. 關係」。</div>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                <span>需求狀態</span>
+                <select data-bind="buyerDemands:${sel.id}:status">${DEMAND_STATUSES.map((s) => `<option value="${s}" ${sel.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+              </label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                <span>客源來源</span>
+                <select data-bind="buyerDemands:${sel.id}:source">${DEMAND_SOURCES.map((s) => `<option value="${s}" ${sel.source === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+              </label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                <span>車位需求</span>
+                <select data-bind="buyerDemands:${sel.id}:parkingPref">${PARKING_PREFS.map((s) => `<option value="${s}" ${sel.parkingPref === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+              </label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                <span>預算上限（萬）</span>
+                <input data-bind="buyerDemands:${sel.id}:budgetMax" type="number" step="any" value="${sel.budgetMax}" />
+              </label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                <span>彈性 %</span>
+                <input data-bind="buyerDemands:${sel.id}:budgetFlexPct" type="number" value="${sel.budgetFlexPct}" />
+              </label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                <span>最低實坪（坪）</span>
+                <input data-bind="buyerDemands:${sel.id}:minPingMain" type="number" step="any" value="${sel.minPingMain}" />
+              </label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                <span>格局</span>
+                <input data-bind="buyerDemands:${sel.id}:layout" type="text" value="${esc(sel.layout)}" />
+              </label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                <span>購屋目的</span>
+                <select data-bind="buyerDemands:${sel.id}:purpose">${PURPOSES.map((s) => `<option value="${s}" ${sel.purpose === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+              </label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                <span>必備條件</span>
+                <input data-bind="buyerDemands:${sel.id}:mustHave" type="text" value="${esc(sel.mustHave)}" />
+              </label>
+            </div>
+            <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+              <span>明確抗性</span>
+              <input data-bind="buyerDemands:${sel.id}:dealBreaker" type="text" value="${esc(sel.dealBreaker)}" />
+            </label>
+            ${renderActivityTimeline('demand', sel.id, '')}
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+}
+
+// =========================================================================
+// 9. Render: 3. 開發 (DevCase / House / Community)
+// =========================================================================
+function isPersonalOrDevHouse(h) {
+  if (!h) return false;
+  if (db.devCases.some((d) => d.houseId === h.id)) return true;
+  const hListings = db.listings.filter((l) => l.houseId === h.id);
+  if (hListings.length === 0) return true;
+  return hListings.some((l) => l.source === '個人');
+}
+
+function isActiveManagedCommunity(c) {
+  if (!c) return false;
+  return c.status !== '一般社區' || (Array.isArray(c.contactIds) && c.contactIds.length > 0);
+}
+
+function getHouseDisplayTitle(h) {
+  if (!h) return '未關聯房屋';
+  const t = String(h.title || '').trim();
+  if (t) return t;
+  const addrLabel = [String(h.district || '').trim(), String(h.addressRaw || '').trim()].filter(Boolean).join(' ');
+  return addrLabel || getHouseAssetTag(h).code;
+}
+
+function normalizeExternalUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^javascript:/i.test(s)) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  return `https://${s}`;
+}
+
+const DEV_ST_CLS = {
+  'A案・重點開發': 'tint-error',
+  'B・持續追蹤': 'tint-warning',
+  'C・初接觸': 'tint-primary',
+  'D・庫存': 'tint-muted',
+  '已簽回': 'tint-success',
+  '已放棄／暫緩': 'tint-muted',
+};
+
+function renderDev() {
+  const sub = ui.devSub === 'comm' ? 'comm' : 'devCase';
+  if (ui.devSub !== sub) ui.devSub = sub;
+  const visibleCommCount = ui.commShowGeneral
+    ? db.communities.length
+    : db.communities.filter(isActiveManagedCommunity).length;
+  return `
+    <div class="space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="inline-flex bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5">
+          <button data-act="dev-sub" data-sub="devCase" class="px-3 py-1.5 rounded-md text-xs font-semibold ${sub === 'devCase' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">開發 (${db.devCases.length})</button>
+          <button data-act="dev-sub" data-sub="comm" class="px-3 py-1.5 rounded-md text-xs font-semibold ${sub === 'comm' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">經營 (${visibleCommCount})</button>
+        </div>
+        ${sub === 'devCase' ? `<button data-act="open-new-dev" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">＋ 新增開發</button>` : ''}
+        ${sub === 'comm' ? `<button data-act="open-new-comm" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">＋ 新增社區</button>` : ''}
+      </div>
+      ${sub === 'devCase' ? renderDevCasePanel() : renderCommPanel()}
+    </div>
+  `;
+}
+
+function renderDevCasePanel() {
+  const advFilterCount = (ui.devTypeFilter !== '全部' ? 1 : 0) + (ui.devParkFilter !== '全部' ? 1 : 0);
+  const matchesBase = (d) => {
+    if (ui.devStFilter !== '全部' && d.status !== ui.devStFilter) return false;
+    const h = getHouse(d.houseId);
+    if (ui.devTypeFilter !== '全部' && (h?.buildingType || '') !== ui.devTypeFilter) return false;
+    if (!matchesParkingFilter(h?.parkingType, ui.devParkFilter)) return false;
+    const fullAddr = `${h?.city || ''}${h?.district || ''}${h?.addressRaw || ''}`;
+    const urls = Array.isArray(d.competitorUrls) ? d.competitorUrls : (d.competitorUrl ? [d.competitorUrl] : []);
+    return matchMultiKeywords([
+      h?.title,
+      h?.city,
+      h?.district,
+      h?.addressRaw,
+      fullAddr,
+      h?.buildingRegNo,
+      h?.buildingType,
+      h?.parkingType,
+      h?.parkingNote,
+      h?.ownerMailAddress,
+      h?.acquiredNote,
+      d.ownerName,
+      d.devSource,
+      d.status,
+      ...urls,
+      d.note,
+    ], ui.searchDev);
+  };
+  const baseMatches = db.devCases.filter(matchesBase);
+  const srcCounts = { 全部: baseMatches.length };
+  DEV_SOURCES.forEach((s) => {
+    srcCounts[s] = baseMatches.filter((d) => d.devSource === s).length;
+  });
+  const filtered = ui.devSrcFilter === '全部'
+    ? baseMatches
+    : baseMatches.filter((d) => d.devSource === ui.devSrcFilter);
+
+  const sel = getDevCase(ui.selectedDevId) || filtered[0] || null;
+  const selH = sel ? getHouse(sel.houseId) : null;
+  const ls = sel ? getDevLetterSummary(sel.id) : { round: 0, lastDate: '', history: [] };
+  const selUrls = sel
+    ? (Array.isArray(sel.competitorUrls) ? sel.competitorUrls : (sel.competitorUrl ? [sel.competitorUrl] : []))
+    : [];
+  const dupHouseHits = selH
+    ? findDuplicateHouses(selH.buildingRegNo, selH.city, selH.district, selH.addressRaw, selH.id)
+    : [];
+  const selComm = selH?.communityId ? getComm(selH.communityId) : null;
+  const suggestedComm = (selH && !selH.communityId)
+    ? matchCommunityByNameAndAddress(extractCommunityNameFromText(selH.acquiredNote) || '', selH.city, selH.district, selH.addressRaw, selH.id)
+    : null;
+  const selListings = selH ? db.listings.filter((l) => l.houseId === selH.id) : [];
+
+  return `
+    <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 space-y-2 ${ui.mobileDetailOpen ? 'hidden md:block' : 'block'}">
+        <div class="flex items-center gap-1.5">
+          <input id="search-dev-case" type="search" value="${esc(ui.searchDev)}" placeholder="多關鍵字  空白分隔..." class="flex-1 min-w-0 bg-[var(--card)]" />
+          <button type="button" data-act="toggle-dev-filter" class="px-2.5 py-2 rounded-lg text-xs font-bold shrink-0 whitespace-nowrap border ${advFilterCount > 0 || ui.devFilterOpen ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]' : 'bg-[var(--card)] border-[var(--border)] text-[var(--foreground)] hover:border-[var(--primary)]'}">篩選${advFilterCount > 0 ? ` (${advFilterCount})` : ''}</button>
+        </div>
+        ${ui.devFilterOpen ? `
+          <div class="p-2.5 rounded-xl bg-[var(--card)] border border-primary-soft space-y-2 text-xs">
+            <div class="grid grid-cols-2 gap-2">
+              <label class="space-y-1 block">
+                <span class="text-[var(--muted-foreground)] font-semibold">建築類型</span>
+                <select id="sel-dev-type-filter">
+                  <option value="全部" ${ui.devTypeFilter === '全部' ? 'selected' : ''}>全部</option>
+                  ${BUILDING_TYPES.map((t) => `<option value="${esc(t)}" ${ui.devTypeFilter === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+                </select>
+              </label>
+              <label class="space-y-1 block">
+                <span class="text-[var(--muted-foreground)] font-semibold">車位條件</span>
+                <select id="sel-dev-park-filter">
+                  ${PARKING_FILTER_OPTIONS.map((p) => `<option value="${esc(p)}" ${ui.devParkFilter === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+                </select>
+              </label>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] text-[var(--muted-foreground)]">符合條件：${filtered.length} 筆</span>
+              <button type="button" data-act="clear-dev-filter" class="text-xs font-semibold text-[var(--primary)] hover:underline">清除篩選</button>
+            </div>
+          </div>
+        ` : ''}
+        <div id="dev-src-filter-bar" class="flex gap-1.5 overflow-x-auto no-scrollbar">
+          ${['全部', ...DEV_SOURCES].map((s) => `<button data-act="dev-src" data-val="${esc(s)}" ${ui.devSrcFilter === s ? 'data-active="true"' : ''} class="px-2.5 py-1 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap ${ui.devSrcFilter === s ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${esc(s)} (${srcCounts[s] ?? 0})</button>`).join('')}
+        </div>
+        <div id="dev-st-filter-bar" class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          ${['全部', ...DEV_STATUSES].map((s) => `<button data-act="dev-st" data-val="${esc(s)}" ${ui.devStFilter === s ? 'data-active="true"' : ''} class="px-2.5 py-1 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap ${ui.devStFilter === s ? 'bg-[var(--foreground)] text-[var(--background)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${esc(s)}</button>`).join('')}
+        </div>
+        ${filtered.length === 0 ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 text-center text-xs text-[var(--muted-foreground)]">查無符合條件的開發案件</div>` : filtered.map((d) => {
+          const h = getHouse(d.houseId);
+          const lsum = getDevLetterSummary(d.id);
+          const active = sel?.id === d.id;
+          const dispTitle = getHouseDisplayTitle(h);
+          const addrSub = [h?.district, h?.addressRaw].filter(Boolean).join(' ');
+          const urlCount = (Array.isArray(d.competitorUrls) ? d.competitorUrls.filter(Boolean) : (d.competitorUrl ? [d.competitorUrl] : [])).length;
+          return `
+            <button data-act="sel-dev" data-id="${d.id}" class="w-full text-left bg-[var(--card)] border rounded-xl p-3 space-y-1 transition ${active ? 'border-[var(--primary)] ring-1 ring-[var(--primary)]' : 'border-[var(--border)] card-hover'}">
+              <div class="flex items-center justify-between gap-2">
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-primary">${esc(d.devSource)}</span>
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${DEV_ST_CLS[d.status] || 'tint-muted'}">${esc(d.status)}</span>
+              </div>
+              <div class="font-bold text-sm truncate">${esc(dispTitle)}</div>
+              ${addrSub && addrSub !== dispTitle ? `<div class="text-xs text-[var(--muted-foreground)] truncate">${esc(addrSub)}</div>` : ''}
+              <div class="text-xs text-[var(--muted-foreground)] flex flex-wrap gap-x-2">
+                ${d.ownerName ? `<span class="font-semibold text-[var(--foreground)]">👤 ${esc(d.ownerName)}</span>` : ''}
+                <span>第 ${lsum.round} 輪信</span>
+                ${urlCount > 0 ? `<span class="text-[var(--primary)] font-semibold">🔗 競品 (${urlCount})</span>` : ''}
+                ${hasCoexistenceConflict(d.houseId) ? `<span class="text-[var(--warning)] font-bold">⚠ 同屋在售中</span>` : ''}
+              </div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+
+      <div class="md:col-span-7 lg:col-span-8 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
+        ${!sel ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">請選取或新增一筆開發物件</div>` : `
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <button data-act="mobile-back" class="md:hidden text-xs font-semibold text-[var(--primary)]">← 返回</button>
+              <div class="flex flex-wrap gap-1.5 ml-auto">
+                ${sel.status !== '已簽回' ? `<button data-act="open-promote-dev" data-id="${sel.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-bold btn-accent">✓ 簽回轉入銷售</button>` : `<button data-act="jump-entity" data-type="listing" data-id="${sel.promotedListingId}" class="px-2.5 py-1.5 rounded-lg text-xs font-bold tint-success">已簽回・查看銷售 →</button>`}
+                <button data-act="open-letter-modal" data-id="${sel.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold tint-primary">＋ 寄開發信</button>
+                <button data-act="quick-log" data-type="devCase" data-id="${sel.id}" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">＋ 互動</button>
+                <button data-act="open-del-entity" data-type="devCase" data-id="${sel.id}" class="px-2.5 py-1.5 text-xs font-semibold btn-danger-outline">刪除</button>
+              </div>
+            </div>
+
+            ${renderConflictBanner(sel.houseId)}
+
+            ${dupHouseHits.length ? `
+              <div class="p-3 rounded-xl tint-warning border border-warning-soft text-xs space-y-1">
+                <div class="font-bold">⚠ 偵測到疑似重複房屋（建號或地址相近，請確認是否同一間）：</div>
+                ${dupHouseHits.slice(0, 3).map((x) => `<div>• ${esc(getHouseAssetTag(x.house).full)}｜${esc(getHouseDisplayTitle(x.house))} — ${esc(x.reason)}</div>`).join('')}
+              </div>
+            ` : ''}
+
+            <!-- 第一段：上方｜基本資料（整合房屋硬體＋開發追蹤） -->
+            <section class="space-y-3">
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">基本資料</span>
+                <span class="px-2 py-0.5 rounded-full font-bold tint-primary">${esc(sel.devSource)}</span>
+                <span class="px-2 py-0.5 rounded-full font-semibold ${DEV_ST_CLS[sel.status] || 'tint-muted'}">${esc(sel.status)}</span>
+                <span class="text-[var(--muted-foreground)]">目前第 <b>${ls.round}</b> 輪開發信${ls.lastDate ? `（最近 ${ls.lastDate}）` : ''}</span>
+              </div>
+
+              <div>
+                <div class="text-lg font-bold">${esc(getHouseDisplayTitle(selH))}</div>
+                <div class="text-xs text-[var(--muted-foreground)] mt-0.5">${esc(selH?.city || '台北市')}${esc(selH?.district || '')} ${esc(selH?.addressRaw || '')} · ${esc(selH?.buildingType || '')} · 權狀 ${selH?.pingTotal || 0} 坪（主建 ${selH?.pingMain || 0} 坪）· ${selH?.parkingType || '無'}車位</div>
+              </div>
+
+              <!-- 房屋硬體與門牌欄位 -->
+              ${selH ? `
+                <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3">
+                    <span>物件案名（選填，留空以地址顯示）</span>
+                    <input data-bind="houses:${selH.id}:title" type="text" value="${esc(selH.title || '')}" placeholder="留空則以門牌地址顯示，簽回上架前再命名" />
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                    <span>縣市</span>
+                    <input data-bind="houses:${selH.id}:city" type="text" value="${esc(selH.city || '台北市')}" placeholder="台北市" />
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                    <span>行政區</span>
+                    <input data-bind="houses:${selH.id}:district" type="text" value="${esc(selH.district || '中山區')}" placeholder="中山區" />
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-1">
+                    <span>建築類型</span>
+                    <select data-bind="houses:${selH.id}:buildingType">${BUILDING_TYPES.map((t) => `<option value="${esc(t)}" ${selH.buildingType === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3">
+                    <span>門牌地址（含樓層／戶別）</span>
+                    <input data-bind="houses:${selH.id}:addressRaw" type="text" value="${esc(selH.addressRaw || '')}" placeholder="例：建國北路二段107號3樓之1" />
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                    <span>建號</span>
+                    <input data-bind="houses:${selH.id}:buildingRegNo" type="text" value="${esc(selH.buildingRegNo || '')}" placeholder="例：04383-000" />
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                    <span>地號</span>
+                    <input data-bind="houses:${selH.id}:landRegNo" type="text" value="${esc(selH.landRegNo || '')}" />
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                    <span>車位</span>
+                    <select data-bind="houses:${selH.id}:parkingType">${PARKING_TYPES.map((p) => `<option value="${p}" ${selH.parkingType === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                    <span>主建實坪</span>
+                    <input data-bind="houses:${selH.id}:pingMain" type="number" step="any" value="${selH.pingMain || 0}" />
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                    <span>權狀總坪</span>
+                    <input data-bind="houses:${selH.id}:pingTotal" type="number" step="any" value="${selH.pingTotal || 0}" />
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                    <span>使用分區</span>
+                    <input data-bind="houses:${selH.id}:zoning" type="text" value="${esc(selH.zoning || '')}" />
+                  </label>
+                </div>
+              ` : ''}
+
+              <!-- 開發追蹤進度欄位 -->
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2 border-t border-[var(--card-border)]">
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                  <span>開發狀態</span>
+                  <select data-bind="devCases:${sel.id}:status">${DEV_STATUSES.map((s) => `<option value="${s}" ${sel.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+                </label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                  <span>開發來源</span>
+                  <select data-bind="devCases:${sel.id}:devSource">${DEV_SOURCES.map((s) => `<option value="${s}" ${sel.devSource === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+                </label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                  <span>屋主意願</span>
+                  <select data-bind="devCases:${sel.id}:ownerMotivation">${MOTIVATIONS.map((s) => `<option value="${s}" ${sel.ownerMotivation === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+                </label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3">
+                  <span>屋主姓名／稱呼</span>
+                  <input data-bind="devCases:${sel.id}:ownerName" type="text" value="${esc(sel.ownerName || '')}" placeholder="例：陳大明／王太太" />
+                </label>
+                ${selH ? `
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3">
+                    <span>房東戶籍地／通訊地址（寄開發信自動預帶）</span>
+                    <input data-bind="houses:${selH.id}:ownerMailAddress" type="text" value="${esc(selH.ownerMailAddress || '')}" placeholder="例：台北市中正區南海路2巷..." />
+                  </label>
+                ` : ''}
+
+                <!-- Multi-URL Competitor Links -->
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2 col-span-2 sm:col-span-3 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold text-[var(--foreground)] whitespace-nowrap">🔗 同業／競品網址（${selUrls.filter(Boolean).length}）</span>
+                    <button type="button" data-act="add-dev-url" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增網址</button>
+                  </div>
+                  ${selUrls.length === 0 ? `
+                    <div class="text-[var(--muted-foreground)]">尚未記錄競品連結，點右上「＋ 新增網址」加入。</div>
+                  ` : `
+                    <div class="space-y-1.5">
+                      ${selUrls.map((u, idx) => {
+                        const href = normalizeExternalUrl(u);
+                        return `
+                          <div class="flex items-center gap-1.5">
+                            <input data-dev-url-id="${sel.id}" data-dev-url-idx="${idx}" type="url" value="${esc(u)}" placeholder="https://sale.591.com.tw/..." class="flex-1 min-w-0 bg-[var(--card)]" />
+                            ${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" class="hb-btn px-2.5 py-1.5 rounded-[10px] text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap inline-block">開啟 ↗</a>` : ''}
+                            <button type="button" data-act="rm-dev-url" data-id="${sel.id}" data-idx="${idx}" class="px-2 py-1.5 rounded-[10px] text-xs font-semibold btn-danger-outline shrink-0" title="移除此網址">✕</button>
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+                  `}
+                </div>
+              </div>
+
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                <span>開發切入點與策略筆記</span>
+                <textarea data-bind="devCases:${sel.id}:note" rows="2">${esc(sel.note)}</textarea>
+              </label>
+
+              ${selH ? `
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                  <span>稅期／持有年限與陌生開發線索</span>
+                  <textarea data-bind="houses:${selH.id}:acquiredNote" rows="2" placeholder="記錄取得年限、稅期推估、鄰居打聽到的資訊...">${esc(selH.acquiredNote || '')}</textarea>
+                </label>
+              ` : ''}
+            </section>
+
+            <!-- 第二段：中間｜關聯區 -->
+            ${selH ? `
+              <section class="pt-4 border-t border-[var(--card-border)] space-y-3 text-xs">
+                <div class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">關聯區</span>
+                  <span class="text-[var(--muted-foreground)]">屋主與相關人 · 所屬社區 · 歷次銷售履歷</span>
+                </div>
+
+                <!-- 產權屋主 & 房屋相關人 -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-bold">👤 產權屋主（${(selH.owners || []).length}）</span>
+                      <button type="button" data-act="open-add-owner" data-house="${selH.id}" class="text-[var(--primary)] font-semibold hover:underline shrink-0">＋ 關聯屋主</button>
+                    </div>
+                    ${(selH.owners || []).length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未關聯正式屋主。</div>` : selH.owners.map((o, i) => {
+                      const c = getContact(o.contactId);
+                      return `
+                        <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex items-center justify-between gap-2">
+                          <div class="min-w-0">
+                            <button type="button" data-act="jump-entity" data-type="contact" data-id="${o.contactId}" class="font-bold hover:text-[var(--primary)] truncate">${esc(c?.name || o.contactId)}</button>
+                            <span class="text-[var(--muted-foreground)] ml-1">持分 ${esc(o.shareRatio)}</span>
+                            ${o.isPrimaryContact ? `<span class="ml-1 px-1.5 py-0.5 rounded tint-primary text-[10px] font-bold">主要</span>` : ''}
+                          </div>
+                          <button type="button" data-act="rm-owner" data-house="${selH.id}" data-idx="${i}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] px-1 shrink-0" title="移除屋主">✕</button>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+
+                  <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-bold">🤝 其他相關人（${(selH.relatedContacts || []).length}）</span>
+                      <button type="button" data-act="open-add-house-related" data-house="${selH.id}" class="text-[var(--primary)] font-semibold hover:underline shrink-0">＋ 新增相關人</button>
+                    </div>
+                    ${(selH.relatedContacts || []).length === 0 ? `<div class="text-[var(--muted-foreground)]">可關聯租客、家屬、鄰居或同業窗口。</div>` : selH.relatedContacts.map((rc, i) => {
+                      const c = getContact(rc.contactId);
+                      return `
+                        <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex items-center justify-between gap-2">
+                          <div class="min-w-0">
+                            <button type="button" data-act="jump-entity" data-type="contact" data-id="${rc.contactId}" class="font-bold hover:text-[var(--primary)] truncate">${esc(c?.name || rc.contactId)}</button>
+                            <span class="ml-1 px-1.5 py-0.5 rounded tint-warning text-[10px] font-semibold">${esc(rc.role || '其他')}</span>
+                          </div>
+                          <button type="button" data-act="rm-house-related" data-house="${selH.id}" data-idx="${i}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] px-1 shrink-0" title="移除相關人">✕</button>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                </div>
+
+                <!-- 所屬社區／鄰里 -->
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-bold">🏢 所屬社區／鄰里</span>
+                    ${selComm ? `<button type="button" data-act="jump-entity" data-type="community" data-id="${selComm.id}" class="text-[var(--primary)] font-semibold hover:underline">前往「${esc(selComm.title)}」→</button>` : ''}
+                  </div>
+                  <select data-bind="houses:${selH.id}:communityId">
+                    <option value="">（尚未歸類社區／鄰里）</option>
+                    ${db.communities.map((c) => `<option value="${c.id}" ${selH.communityId === c.id ? 'selected' : ''}>${esc(c.title)}${c.district ? `（${esc(c.district)}）` : ''}</option>`).join('')}
+                  </select>
+                  ${suggestedComm?.community ? `
+                    <div class="p-2 rounded-lg tint-success border border-primary-soft flex flex-wrap items-center justify-between gap-2">
+                      <span>✨ 建議歸類社區：<b>${esc(suggestedComm.community.title)}</b>（相似度 ${Math.round(suggestedComm.similarity * 100)}%）</span>
+                      <button type="button" data-act="apply-house-comm" data-house="${selH.id}" data-comm="${suggestedComm.community.id}" class="px-2.5 py-1 rounded-lg font-bold btn-primary shrink-0">套用關聯</button>
+                    </div>
+                  ` : ''}
+                </div>
+
+                <!-- 歷次銷售履歷清單 -->
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-bold">📄 歷次銷售履歷（${selListings.length}）</span>
+                    ${sel.status !== '已簽回' ? `<button type="button" data-act="open-promote-dev" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg font-bold btn-accent shrink-0">✓ 簽回轉入銷售</button>` : ''}
+                  </div>
+                  ${selListings.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未轉入銷售庫存；簽回委託後點「簽回轉入銷售」即可直接建立，免重複輸入房屋資料。</div>` : `
+                    <div class="space-y-1.5">
+                      ${selListings.map((l) => `
+                        <button type="button" data-act="jump-entity" data-type="listing" data-id="${l.id}" class="w-full text-left p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--primary)] flex flex-wrap items-center justify-between gap-2">
+                          <span><span class="px-1.5 py-0.5 rounded-full font-semibold mr-1.5 ${SRC_CLS[l.source]}">${esc(l.source)}案</span><b>${l.priceAsk} 萬</b> · ${esc(l.contractType || '')}</span>
+                          <span class="px-2 py-0.5 rounded-full font-semibold ${LISTING_ST_CLS[l.status]}">${esc(l.status)}</span>
+                        </button>
+                      `).join('')}
+                    </div>
+                  `}
+                </div>
+              </section>
+            ` : ''}
+
+            <!-- 第三段：下方｜歷史交流（整合開發信紀錄） -->
+            ${renderActivityTimeline('devCase', sel.id, sel.houseId)}
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+}
+
+function renderHousePanel() {
+  const advFilterCount = (ui.houseTypeFilter !== '全部' ? 1 : 0) + (ui.houseParkFilter !== '全部' ? 1 : 0);
+  const personalOrDevHouses = db.houses.filter(isPersonalOrDevHouse);
+  const hiddenCompanyCount = db.houses.length - personalOrDevHouses.length;
+  const basePool = ui.houseShowCompany ? db.houses : personalOrDevHouses;
+  const filtered = basePool.filter((h) => {
+    if (ui.houseTypeFilter !== '全部' && (h.buildingType || '') !== ui.houseTypeFilter) return false;
+    if (!matchesParkingFilter(h.parkingType, ui.houseParkFilter)) return false;
+    const fullAddr = `${h.city || ''}${h.district || ''}${h.addressRaw || ''}`;
+    return matchMultiKeywords([
+      h.title,
+      h.city,
+      h.district,
+      h.addressRaw,
+      fullAddr,
+      h.buildingRegNo,
+      h.landRegNo,
+      h.buildingType,
+      h.parkingType,
+      h.parkingNote,
+      h.zoning,
+      h.ownerMailAddress,
+      h.acquiredNote,
+      h.archiveRef,
+    ], ui.searchDevHouse);
+  });
+  const sel = filtered.find((x) => x.id === ui.selectedHouseId) || (ui.houseShowCompany ? getHouse(ui.selectedHouseId) : null) || filtered[0] || null;
+  const selTag = sel ? getHouseAssetTag(sel) : null;
+  const hDevs = sel ? db.devCases.filter((d) => d.houseId === sel.id) : [];
+  const hLists = sel ? db.listings.filter((l) => l.houseId === sel.id) : [];
+  const suggestedComm = (sel && !sel.communityId)
+    ? matchCommunityByNameAndAddress(extractCommunityNameFromText(sel.acquiredNote) || '', sel.city, sel.district, sel.addressRaw, sel.id)
+    : null;
+
+  return `
+    <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 space-y-2 ${ui.mobileDetailOpen ? 'hidden md:block' : 'block'}">
+        <div class="flex items-center gap-1.5">
+          <input id="search-dev-house" type="search" value="${esc(ui.searchDevHouse)}" placeholder="多關鍵字  空白分隔..." class="flex-1 min-w-0 bg-[var(--card)]" />
+          <button type="button" data-act="toggle-house-filter" class="px-2.5 py-2 rounded-lg text-xs font-bold shrink-0 whitespace-nowrap border ${advFilterCount > 0 || ui.houseFilterOpen ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]' : 'bg-[var(--card)] border-[var(--border)] text-[var(--foreground)] hover:border-[var(--primary)]'}">篩選${advFilterCount > 0 ? ` (${advFilterCount})` : ''}</button>
+        </div>
+        <div class="flex items-center justify-between gap-2 px-1 text-xs text-[var(--muted-foreground)]">
+          <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+            <input id="chk-house-show-company" type="checkbox" ${ui.houseShowCompany ? 'checked' : ''} class="accent-[var(--primary)]" />
+            <span>含公司／配案房屋${!ui.houseShowCompany && hiddenCompanyCount > 0 ? `（已隱藏 ${hiddenCompanyCount} 筆）` : ''}</span>
+          </label>
+          <span class="shrink-0 tabular-nums">${filtered.length} 筆</span>
+        </div>
+        ${ui.houseFilterOpen ? `
+          <div class="p-2.5 rounded-xl bg-[var(--card)] border border-primary-soft space-y-2 text-xs">
+            <div class="grid grid-cols-2 gap-2">
+              <label class="space-y-1 block">
+                <span class="text-[var(--muted-foreground)] font-semibold">建築類型</span>
+                <select id="sel-house-type-filter">
+                  <option value="全部" ${ui.houseTypeFilter === '全部' ? 'selected' : ''}>全部</option>
+                  ${BUILDING_TYPES.map((t) => `<option value="${esc(t)}" ${ui.houseTypeFilter === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+                </select>
+              </label>
+              <label class="space-y-1 block">
+                <span class="text-[var(--muted-foreground)] font-semibold">車位條件</span>
+                <select id="sel-house-park-filter">
+                  ${PARKING_FILTER_OPTIONS.map((p) => `<option value="${esc(p)}" ${ui.houseParkFilter === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+                </select>
+              </label>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] text-[var(--muted-foreground)]">符合條件：${filtered.length} 筆</span>
+              <button type="button" data-act="clear-house-filter" class="text-xs font-semibold text-[var(--primary)] hover:underline">清除篩選</button>
+            </div>
+          </div>
+        ` : ''}
+        ${filtered.length === 0 ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 text-center text-xs text-[var(--muted-foreground)]">查無符合條件的房屋主檔${!ui.houseShowCompany && hiddenCompanyCount > 0 ? '（可勾選上方「含公司／配案房屋」查看全部）' : ''}</div>` : filtered.map((h) => {
+          const tag = getHouseAssetTag(h);
+          return `
+          <button data-act="sel-house" data-id="${h.id}" class="w-full text-left bg-[var(--card)] border rounded-xl p-3 space-y-1 transition ${sel?.id === h.id ? 'border-[var(--primary)] ring-1 ring-[var(--primary)]' : 'border-[var(--border)] card-hover'}">
+            <div class="flex items-center justify-between gap-1.5 text-xs">
+              <span class="font-semibold text-[var(--primary)] truncate">${esc(tag.code)}</span>
+              ${tag.regBadge ? `<span class="px-1.5 py-0.5 rounded tint-muted shrink-0">${esc(tag.regBadge)}</span>` : ''}
+            </div>
+            <div class="font-bold text-sm truncate">${esc(getHouseDisplayTitle(h))}</div>
+            <div class="text-xs text-[var(--muted-foreground)]">${h.buildingType} · ${h.pingTotal}坪 · ${h.parkingType}車位</div>
+            <div class="text-xs flex flex-wrap gap-1.5">
+              <span class="tint-muted px-1.5 py-0.5 rounded">開發 ${db.devCases.filter((d) => d.houseId === h.id).length}</span>
+              <span class="tint-primary px-1.5 py-0.5 rounded">委售 ${db.listings.filter((l) => l.houseId === h.id).length}</span>
+              <span class="tint-success px-1.5 py-0.5 rounded">屋主 ${(h.owners || []).length}</span>
+              ${(h.relatedContacts || []).length ? `<span class="tint-warning px-1.5 py-0.5 rounded">相關人 ${h.relatedContacts.length}</span>` : ''}
+            </div>
+          </button>
+        `;
+        }).join('')}
+      </div>
+
+      <div class="md:col-span-7 lg:col-span-8 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
+        ${!sel ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">請選取或新增一筆房屋主檔</div>` : `
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <button data-act="mobile-back" class="md:hidden text-xs font-semibold text-[var(--primary)]">← 返回</button>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="px-2.5 py-1 rounded-full text-xs font-bold tint-primary">資產識別｜${esc(selTag.code)}</span>
+                ${selTag.regBadge ? `<span class="px-2 py-1 rounded-full text-xs font-semibold tint-accent">${esc(selTag.regBadge)}</span>` : `<span class="px-2 py-1 rounded-full text-xs tint-muted">未填建號</span>`}
+              </div>
+              <div class="flex items-center gap-1.5 ml-auto">
+                <button data-act="quick-log" data-type="house" data-id="${sel.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)]">＋ 互動</button>
+                <button data-act="open-del-entity" data-type="house" data-id="${sel.id}" class="px-2.5 py-1.5 text-xs font-semibold btn-danger-outline">刪除</button>
+              </div>
+            </div>
+            ${renderConflictBanner(sel.id)}
+            ${suggestedComm?.community ? `
+              <div class="p-2.5 rounded-xl tint-success border border-primary-soft flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span>🏢 智慧比對疑似所屬社區：<b>${esc(suggestedComm.community.title)}</b>（${suggestedComm.matchType === 'name' ? '社區同名' : `地址相似度 ${Math.round(suggestedComm.similarity * 100)}%`}）</span>
+                <button type="button" data-act="apply-house-comm" data-house="${sel.id}" data-comm="${suggestedComm.community.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold btn-primary shrink-0">一鍵套用關聯</button>
+              </div>
+            ` : ''}
+            <input data-bind="houses:${sel.id}:title" type="text" value="${esc(sel.title)}" placeholder="留空則以門牌地址顯示" class="font-bold text-base" />
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>建號</span><input data-bind="houses:${sel.id}:buildingRegNo" type="text" value="${esc(sel.buildingRegNo)}" /></label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>地號</span><input data-bind="houses:${sel.id}:landRegNo" type="text" value="${esc(sel.landRegNo)}" /></label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>所屬社區</span>
+                <select data-bind="houses:${sel.id}:communityId"><option value="">（無）</option>${db.communities.map((c) => `<option value="${c.id}" ${sel.communityId === c.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}</select>
+              </label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>縣市</span><input data-bind="houses:${sel.id}:city" type="text" value="${esc(sel.city || '台北市')}" placeholder="台北市" /></label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>行政區</span><input data-bind="houses:${sel.id}:district" type="text" value="${esc(sel.district || '中山區')}" placeholder="中山區" /></label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3"><span>門牌地址（含樓層／戶別）</span><input data-bind="houses:${sel.id}:addressRaw" type="text" value="${esc(sel.addressRaw)}" placeholder="例：建國北路二段107號3樓之1" /></label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3"><span>房東戶籍地／通訊地址</span><input data-bind="houses:${sel.id}:ownerMailAddress" type="text" value="${esc(sel.ownerMailAddress || '')}" placeholder="例：台北市中正區南海路2巷..." /></label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>車位</span>
+                <select data-bind="houses:${sel.id}:parkingType">${PARKING_TYPES.map((p) => `<option value="${p}" ${sel.parkingType === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
+              </label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>主建實坪</span><input data-bind="houses:${sel.id}:pingMain" type="number" step="any" value="${sel.pingMain || 0}" /></label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>權狀總坪</span><input data-bind="houses:${sel.id}:pingTotal" type="number" step="any" value="${sel.pingTotal || 0}" /></label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3"><span>使用分區</span><input data-bind="houses:${sel.id}:zoning" type="text" value="${esc(sel.zoning)}" /></label>
+            </div>
+
+            <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+              <span>稅期／持有年限與陌生開發線索</span>
+              <textarea data-bind="houses:${sel.id}:acquiredNote" rows="2">${esc(sel.acquiredNote)}</textarea>
+            </label>
+
+            <div class="pt-2 border-t border-[var(--card-border)] space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="font-bold text-xs">共有屋主 owners[]（${(sel.owners || []).length}）</div>
+                <button data-act="open-add-owner" data-house="${sel.id}" class="text-xs font-semibold text-[var(--primary)] hover:underline shrink-0 whitespace-nowrap">＋ 關聯屋主</button>
+              </div>
+              ${(sel.owners || []).length === 0 ? `<div class="text-xs text-[var(--muted-foreground)]">尚未關聯實際屋主 Contact。</div>` : sel.owners.map((o, i) => {
+                const c = getContact(o.contactId);
+                return `
+                  <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <button data-act="jump-entity" data-type="contact" data-id="${o.contactId}" class="font-bold hover:text-[var(--primary)]">${esc(c?.name || o.contactId)}</button>
+                      <span class="px-1.5 py-0.5 rounded tint-primary ml-1">持分 ${esc(o.shareRatio)}</span>
+                      ${o.isPrimary ? `<span class="px-1.5 py-0.5 rounded tint-success ml-1">主要聯絡人</span>` : ''}
+                      <div class="text-[var(--muted-foreground)] mt-0.5">${esc(o.contactStatus)} ${o.note ? `· ${esc(o.note)}` : ''}</div>
+                    </div>
+                    <button data-act="rm-owner" data-house="${sel.id}" data-idx="${i}" class="text-[var(--muted-foreground)] hover:text-[var(--error)]">移除關聯</button>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+
+            <!-- Other Related Contacts (Intermediary / Co-broke Agent / Introducer) -->
+            <div class="pt-2 border-t border-[var(--card-border)] space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="font-bold text-xs">🤝 其他相關人（中間人／仲介／介紹人）（${(sel.relatedContacts || []).length}）</div>
+                <button type="button" data-act="open-add-house-related" data-house="${sel.id}" class="text-xs font-semibold text-[var(--primary)] hover:underline shrink-0 whitespace-nowrap">＋ 關聯相關人</button>
+              </div>
+              ${(sel.relatedContacts || []).length === 0 ? `<div class="text-xs text-[var(--muted-foreground)]">尚未關聯中間人、同業仲介、介紹人或代理人（不會與產權屋主混淆）。</div>` : sel.relatedContacts.map((rc, i) => {
+                const c = getContact(rc.contactId);
+                const firstPhone = (c?.phones || []).find((p) => p.raw)?.raw || '';
+                return `
+                  <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div class="min-w-0">
+                      <button type="button" data-act="jump-entity" data-type="contact" data-id="${rc.contactId}" class="font-bold hover:text-[var(--primary)]">${esc(c?.name || rc.contactId)}</button>
+                      <span class="px-1.5 py-0.5 rounded tint-warning font-semibold ml-1">${esc(rc.role || '其他')}</span>
+                      <div class="text-[var(--muted-foreground)] mt-0.5">${firstPhone ? `📞 ${esc(firstPhone)}` : ''}${rc.note ? `${firstPhone ? ' · ' : ''}${esc(rc.note)}` : ''}</div>
+                    </div>
+                    <button type="button" data-act="rm-house-related" data-house="${sel.id}" data-idx="${i}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] shrink-0">移除關聯</button>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--card-border)] text-xs">
+              <div class="space-y-1.5">
+                <div class="font-bold">歷史開發單（${hDevs.length}）</div>
+                ${hDevs.length === 0 ? `<div class="text-[var(--muted-foreground)]">無</div>` : hDevs.map((d) => `<button data-act="jump-entity" data-type="devCase" data-id="${d.id}" class="block w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--background)] hover:text-[var(--primary)]">${esc(d.devSource)} · ${esc(d.status)}${d.estPriceAsk ? ` · 預估 ${d.estPriceAsk}萬` : ''}</button>`).join('')}
+              </div>
+              <div class="space-y-1.5">
+                <div class="font-bold">歷史委售單（${hLists.length}）</div>
+                ${hLists.length === 0 ? `<div class="text-[var(--muted-foreground)]">無</div>` : hLists.map((l) => `<button data-act="jump-entity" data-type="listing" data-id="${l.id}" class="block w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--background)] hover:text-[var(--primary)]">${esc(l.source)}・${esc(l.contractType)} · ${esc(l.status)}（${l.priceAsk}萬）</button>`).join('')}
+              </div>
+            </div>
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+}
+
+function renderCommPanel() {
+  const managedComms = db.communities.filter(isActiveManagedCommunity);
+  const hiddenGeneralCount = db.communities.length - managedComms.length;
+  const baseComms = ui.commShowGeneral ? db.communities : managedComms;
+  const filteredComms = baseComms.filter((c) => matchMultiKeywords([c.title, c.entityType, c.district, c.addressRange, c.status, c.note, ...(c.aliases || [])], ui.searchComm));
+  const sel = filteredComms.find((c) => c.id === ui.selectedCommId) || getComm(ui.selectedCommId) || filteredComms[0] || null;
+  const houses = sel ? db.houses.filter((h) => h.communityId === sel.id) : [];
+  const suggestedCommHouses = sel ? findSuggestedHousesForCommunity(sel) : [];
+  const hIds = new Set(houses.map((h) => h.id));
+  const cLists = db.listings.filter((l) => hIds.has(l.houseId));
+  const cDevs = db.devCases.filter((d) => hIds.has(d.houseId));
+  const commContacts = sel ? (sel.contactIds || []).map((cid) => getContact(cid)).filter(Boolean) : [];
+  const relatedComms = sel
+    ? (sel.relatedCommunityIds || []).map((cid) => getComm(cid)).filter((x) => x && x.id !== sel.id)
+    : [];
+
+  return `
+    <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 space-y-2 ${ui.mobileDetailOpen ? 'hidden md:block' : 'block'}">
+        <input id="search-comm" type="search" value="${esc(ui.searchComm)}" placeholder="關鍵字  空白分隔..." class="bg-[var(--card)]" />
+        <div class="flex items-center justify-between gap-2 px-1 text-xs text-[var(--muted-foreground)]">
+          <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+            <input id="chk-comm-show-general" type="checkbox" ${ui.commShowGeneral ? 'checked' : ''} class="accent-[var(--primary)]" />
+            <span>含一般／總表社區${!ui.commShowGeneral && hiddenGeneralCount > 0 ? `（已隱藏 ${hiddenGeneralCount} 個）` : ''}</span>
+          </label>
+          <span class="shrink-0 tabular-nums">${filteredComms.length} 個</span>
+        </div>
+        ${filteredComms.length === 0 ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 text-center text-xs text-[var(--muted-foreground)]">目前沒有重點經營社區${!ui.commShowGeneral && hiddenGeneralCount > 0 ? '（可勾選上方「含一般／總表社區」查看全部）' : ''}</div>` : filteredComms.map((c) => {
+          const linkedCnt = db.houses.filter((h) => h.communityId === c.id).length;
+          return `
+            <button data-act="sel-comm" data-id="${c.id}" class="w-full text-left bg-[var(--card)] border rounded-xl p-3 space-y-1 transition ${sel?.id === c.id ? 'border-[var(--primary)] ring-1 ring-[var(--primary)]' : 'border-[var(--border)] card-hover'}">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-primary shrink-0">${esc(c.entityType || '社區大樓')}</span>
+                  <span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-warning truncate">${esc(c.status)}</span>
+                </div>
+                <span class="text-xs text-[var(--muted-foreground)] shrink-0">${esc(c.mailDrop)}</span>
+              </div>
+              <div class="font-bold text-sm truncate">${esc(c.title)}</div>
+              <div class="text-xs text-[var(--muted-foreground)] truncate">${esc(c.city || '')}${esc(c.district || '')}${c.addressRange ? ` · ${esc(c.addressRange)}` : ''} · 關聯屋 ${linkedCnt}</div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+      <div class="md:col-span-7 lg:col-span-8 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
+        ${!sel ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">請選取或新增一筆社區／單位</div>` : `
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <button data-act="mobile-back" class="md:hidden text-xs font-semibold text-[var(--primary)]">← 返回</button>
+              <div class="flex items-center gap-1.5 ml-auto">
+                <button data-act="quick-log" data-type="community" data-id="${sel.id}" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">＋ 互動</button>
+                <button data-act="open-del-entity" data-type="community" data-id="${sel.id}" class="px-2.5 py-1.5 text-xs font-semibold btn-danger-outline">刪除</button>
+              </div>
+            </div>
+
+            <!-- 第一段：上方｜基本資料 -->
+            <section class="space-y-3">
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">基本資料</span>
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-primary">${esc(sel.entityType || '社區大樓')}</span>
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-warning">${esc(sel.status)}</span>
+              </div>
+              <input data-bind="communities:${sel.id}:title" type="text" value="${esc(sel.title)}" class="font-bold text-base" />
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>類型</span><select data-bind="communities:${sel.id}:entityType">${COMM_ENTITY_TYPES.map((t) => `<option value="${esc(t)}" ${(sel.entityType || '社區大樓') === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>區域</span><input data-bind="communities:${sel.id}:district" type="text" value="${esc(sel.district || '')}" placeholder="例：中山區" /></label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-1"><span>經營階段</span><select data-bind="communities:${sel.id}:status">${COMM_STATUSES.map((s) => `<option value="${s}" ${sel.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3"><span>門牌／範圍</span><input data-bind="communities:${sel.id}:addressRange" type="text" value="${esc(sel.addressRange || '')}" placeholder="例：復興北路190巷1~30號 或 行政里範圍" /></label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>管理班制</span><select data-bind="communities:${sel.id}:shift">${SHIFTS.map((s) => `<option value="${s}" ${sel.shift === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>投信狀況</span><select data-bind="communities:${sel.id}:mailDrop">${MAIL_DROPS.map((s) => `<option value="${s}" ${sel.mailDrop === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3"><span>實價行情參考</span><input data-bind="communities:${sel.id}:priceRangeNote" type="text" value="${esc(sel.priceRangeNote || '')}" /></label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3"><span>經營備註</span><textarea data-bind="communities:${sel.id}:note" rows="2" placeholder="例：管理員習性、投信動線、里長／商圈動態...">${esc(sel.note || '')}</textarea></label>
+              </div>
+            </section>
+
+            <!-- 第二段：中間｜關聯區 -->
+            <section class="pt-4 border-t border-[var(--card-border)] space-y-3 text-xs">
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">關聯區</span>
+                <span class="text-[var(--muted-foreground)]">房屋案源 · 窗口人脈 · 相關社區／單位</span>
+              </div>
+
+              <!-- 物：關聯房屋與案源 -->
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="font-bold text-[var(--foreground)]">🏠 關聯房屋（${houses.length}）</div>
+                  <button type="button" data-act="open-comm-link-house" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 關聯房屋</button>
+                </div>
+                ${suggestedCommHouses.length > 0 ? `
+                  <div class="p-2.5 rounded-lg tint-success border border-primary-soft space-y-1.5">
+                    <div class="font-bold text-[var(--primary)]">✨ 偵測到 ${suggestedCommHouses.length} 筆疑似同社區房屋（同名＋地址相似度 ≥70%）</div>
+                    ${suggestedCommHouses.slice(0, 5).map((item) => `
+                      <div class="flex items-center justify-between gap-2 bg-[var(--card)]/90 px-2 py-1.5 rounded-lg border border-primary-soft">
+                        <div class="min-w-0 flex-1">
+                          <div class="font-semibold text-[var(--foreground)] truncate">${esc(getHouseDisplayTitle(item.house))}</div>
+                          <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(getHouseAssetTag(item.house).code)} · 地址相似度 ${Math.round(item.similarity * 100)}%</div>
+                        </div>
+                        <button type="button" data-act="apply-house-comm" data-house="${item.house.id}" data-comm="${sel.id}" class="px-2.5 py-1 rounded-lg text-[11px] font-bold btn-primary shrink-0 whitespace-nowrap">確認關聯</button>
+                      </div>
+                    `).join('')}
+                  </div>
+                ` : ''}
+                ${houses.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未關聯房屋。</div>` : `
+                  <div class="space-y-1.5">
+                    ${houses.map((h) => {
+                      const tag = getHouseAssetTag(h);
+                      return `
+                        <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
+                          <button type="button" data-act="jump-entity" data-type="house" data-id="${h.id}" class="text-left min-w-0 flex-1 hover:text-[var(--primary)]">
+                            <div class="font-bold truncate">${esc(h.title || tag.code)}</div>
+                            <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(tag.code)}${h.buildingRegNo ? ` · 建號 ${esc(h.buildingRegNo)}` : ''}</div>
+                          </button>
+                          <button type="button" data-act="comm-unlink-house" data-comm="${sel.id}" data-house="${h.id}" class="px-2 py-1 rounded-lg text-[11px] font-semibold btn-danger-outline shrink-0 whitespace-nowrap">移除</button>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                `}
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-[var(--card-border)]">
+                  <div class="space-y-1">
+                    <div class="font-bold text-[var(--muted-foreground)]">在售庫存（${cLists.length}）</div>
+                    ${cLists.map((l) => `<button data-act="jump-entity" data-type="listing" data-id="${l.id}" class="block w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:text-[var(--primary)] truncate">${l.source} · ${esc(getHouse(l.houseId)?.title)} · ${l.priceAsk}萬</button>`).join('') || '<div class="text-[var(--muted-foreground)]">無</div>'}
+                  </div>
+                  <div class="space-y-1">
+                    <div class="font-bold text-[var(--muted-foreground)]">開發中（${cDevs.length}）</div>
+                    ${cDevs.map((d) => `<button data-act="jump-entity" data-type="devCase" data-id="${d.id}" class="block w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:text-[var(--primary)] truncate">${esc(getHouseDisplayTitle(getHouse(d.houseId)))} · ${d.status}</button>`).join('') || '<div class="text-[var(--muted-foreground)]">無</div>'}
+                  </div>
+                </div>
+              </div>
+
+              <!-- 人：管理員／總幹事／里長／鄰居／單位窗口 -->
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="font-bold text-[var(--foreground)]">👤 窗口與鄰里人脈（${commContacts.length}）</div>
+                  <button type="button" data-act="open-comm-link-contact" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 關聯窗口</button>
+                </div>
+                ${commContacts.length === 0 ? `<div class="text-[var(--muted-foreground)]">可關聯管理員、總幹事、主委、里長或商圈窗口。</div>` : `
+                  <div class="space-y-1.5">
+                    ${commContacts.map((c) => {
+                      const firstPhone = (c.phones || []).find((p) => p.raw)?.raw || '';
+                      return `
+                        <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
+                          <button type="button" data-act="jump-entity" data-type="contact" data-id="${c.id}" class="text-left min-w-0 flex-1 hover:text-[var(--primary)]">
+                            <div class="font-bold truncate">${esc(c.name)}${c.alias ? `（${esc(c.alias)}）` : ''}</div>
+                            <div class="text-[11px] text-[var(--muted-foreground)] truncate">${firstPhone ? `📞 ${esc(firstPhone)}` : ''}${c.lineId ? `${firstPhone ? ' · ' : ''}LINE: ${esc(c.lineId)}` : ''}${!firstPhone && !c.lineId ? '查看詳情 →' : ''}</div>
+                          </button>
+                          <button type="button" data-act="comm-unlink-contact" data-comm="${sel.id}" data-contact="${c.id}" class="px-2 py-1 rounded-lg text-[11px] font-semibold btn-danger-outline shrink-0 whitespace-nowrap">移除</button>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                `}
+              </div>
+
+              <!-- 社區／單位：社區 ⇄ 社區雙向關聯 -->
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="font-bold text-[var(--foreground)]">🔗 關聯社區／單位（${relatedComms.length}）</div>
+                  <button type="button" data-act="open-comm-link-comm" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 關聯社區／單位</button>
+                </div>
+                ${relatedComms.length === 0 ? `<div class="text-[var(--muted-foreground)]">可建立社區 ⇄ 鄰里或商圈單位的雙向關聯（例如：A 里 ⇄ A 單位）。</div>` : `
+                  <div class="space-y-1.5">
+                    ${relatedComms.map((rc) => `
+                      <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
+                        <button type="button" data-act="jump-entity" data-type="community" data-id="${rc.id}" class="text-left min-w-0 flex-1 hover:text-[var(--primary)] flex items-center gap-1.5">
+                          <span class="px-1.5 py-0.5 rounded tint-primary text-[10px] font-semibold shrink-0">${esc(rc.entityType || '社區大樓')}</span>
+                          <span class="font-bold truncate">${esc(rc.title)}</span>
+                          ${rc.district ? `<span class="text-[11px] text-[var(--muted-foreground)] shrink-0">(${esc(rc.district)})</span>` : ''}
+                        </button>
+                        <button type="button" data-act="comm-unlink-comm" data-comm="${sel.id}" data-target="${rc.id}" class="px-2 py-1 rounded-lg text-[11px] font-semibold btn-danger-outline shrink-0 whitespace-nowrap">移除</button>
+                      </div>
+                    `).join('')}
+                  </div>
+                `}
+              </div>
+            </section>
+
+            <!-- 第三段：下方｜歷史交流 -->
+            ${renderActivityTimeline('community', sel.id, '')}
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+}
+
+// =========================================================================
+// 10. Render: 4. 關係 (Contact + Directed Links + ActivityLog)
+// =========================================================================
+function renderRel() {
+  const filtered = db.contacts.filter((c) => {
+    const effRoles = getEffectiveContactRoles(c);
+    if (ui.relFilter === 'VIP核心' && c.careTier !== 'VIP核心') return false;
+    else if (ui.relFilter === '勿擾拒聯' && c.contactPermission !== '明確拒聯') return false;
+    else if (!['全部', 'VIP核心', '勿擾拒聯'].includes(ui.relFilter) && !effRoles.includes(ui.relFilter)) return false;
+    return matchMultiKeywords([
+      c.name,
+      c.alias,
+      c.lineId,
+      c.mailAddress,
+      ...(c.phones || []).map((p) => p.raw),
+      ...effRoles,
+    ], ui.searchRel);
+  });
+  const sel = getContact(ui.selectedContactId) || filtered[0] || null;
+  const stats = sel ? getContactStats(sel.id) : null;
+  const dRoles = sel ? getDerivedRoles(sel.id) : [];
+  const refBy = sel?.referredByContactId ? getContact(sel.referredByContactId) : null;
+  const refChildren = sel ? db.contacts.filter((c) => c.referredByContactId === sel.id) : [];
+  const ownedHouses = sel ? db.houses.filter((h) => (h.owners || []).some((o) => o.contactId === sel.id)) : [];
+  const demands = sel ? db.buyerDemands.filter((d) => d.buyerContactId === sel.id) : [];
+  const linkedComms = sel ? db.communities.filter((cm) => (cm.contactIds || []).includes(sel.id)) : [];
+  const relatedHouses = sel
+    ? db.houses.flatMap((h) => (h.relatedContacts || [])
+        .filter((rc) => rc.contactId === sel.id)
+        .map((rc) => ({ house: h, role: rc.role || '其他', note: rc.note || '' })))
+    : [];
+  const autoRoleHint = {
+    '屋主': '名下房屋（owners）有關聯資料時自動發亮',
+    '買方': '購屋需求單（buyerDemands）有關聯資料時自動發亮',
+    '同業配案': '銷售／庫存或房屋相關人有同業關聯時自動發亮',
+    '社區窗口': '開發「經營」社區中有加入窗口關聯時自動發亮',
+  };
+
+  return `
+    <div class="space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div id="rel-filter-bar" class="flex gap-1.5 overflow-x-auto no-scrollbar">
+          ${['全部', 'VIP核心', '屋主', '買方', '同業配案', '社區窗口', '專業夥伴', '介紹人／親友', '勿擾拒聯'].map((f) => `
+            <button data-act="rel-filter" data-val="${f}" ${ui.relFilter === f ? 'data-active="true"' : ''} class="px-2.5 py-1 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap ${ui.relFilter === f ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${f}</button>
+          `).join('')}
+        </div>
+        <button data-act="open-new-contact" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增關係</button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+        <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 space-y-2 ${ui.mobileDetailOpen ? 'hidden md:block' : 'block'}">
+          <input id="search-rel" type="search" value="${esc(ui.searchRel)}" placeholder="關鍵字  空白分隔..." class="bg-[var(--card)]" />
+          ${filtered.map((c) => {
+            const st = getContactStats(c.id);
+            const effRoles = getEffectiveContactRoles(c);
+            const phones = c.phones || [];
+            const firstPhone = phones.find((p) => p.raw)?.raw || '';
+            return `
+              <button data-act="sel-contact" data-id="${c.id}" class="w-full text-left bg-[var(--card)] border rounded-xl p-3 space-y-1 ${sel?.id === c.id ? 'border-[var(--primary)] ring-1 ring-[var(--primary)]' : 'border-[var(--border)] card-hover'}">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-bold text-sm truncate">${esc(c.name)}</span>
+                  <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${PERM_CLS[c.contactPermission]} shrink-0">${c.contactPermission === '正常聯絡' ? c.careTier : c.contactPermission}</span>
+                </div>
+                ${firstPhone || c.lineId ? `
+                  <div class="text-xs text-[var(--muted-foreground)] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    ${firstPhone ? `<span class="font-medium text-[var(--foreground)]">📞 ${esc(firstPhone)}${phones.length > 1 ? ` <span class="px-1 py-0.5 rounded tint-accent text-[11px]">+${phones.length - 1}支</span>` : ''}</span>` : ''}
+                    ${c.lineId ? `<span>LINE: ${esc(c.lineId)}</span>` : ''}
+                  </div>
+                ` : ''}
+                <div class="flex flex-wrap gap-1 text-xs">
+                  ${effRoles.map((r) => `<span class="px-1.5 py-0.5 rounded tint-primary">${esc(r)}</span>`).join('')}
+                </div>
+                <div class="text-xs text-[var(--muted-foreground)]">房 ${st.houseCount} · 成交 ${st.closedDealCount} · 介紹 ${st.referralCount} · ${st.daysSince === null ? '無互動' : `${st.daysSince}天前`}</div>
+              </button>
+            `;
+          }).join('')}
+        </div>
+
+        <div class="md:col-span-7 lg:col-span-8 md:sticky md:top-20 md:max-h-[calc(100vh-6.5rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
+          ${!sel ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">請選取或新增一位關係人</div>` : `
+            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <button data-act="mobile-back" class="md:hidden text-xs font-semibold text-[var(--primary)]">← 返回</button>
+                <div class="flex items-center gap-1.5 ml-auto">
+                  <button data-act="quick-log" data-type="contact" data-id="${sel.id}" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">＋ 記互動</button>
+                  <button data-act="open-del-entity" data-type="contact" data-id="${sel.id}" class="px-2.5 py-1.5 text-xs font-semibold btn-danger-outline">刪除</button>
+                </div>
+              </div>
+
+              ${sel.contactPermission === '明確拒聯' ? `
+                <div class="p-3 rounded-xl tint-error border border-error-soft text-xs font-bold">
+                  🚫 對方已標記「明確拒聯」：系統已排除所有主動開發與關懷提醒；僅若對方主動聯繫時補記互動。
+                </div>
+              ` : ''}
+
+              <!-- 第一段：上方｜基本資料 -->
+              <div class="space-y-2.5">
+                <div class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">基本資料</span>
+                  <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${PERM_CLS[sel.contactPermission]}">${sel.contactPermission === '正常聯絡' ? sel.careTier : sel.contactPermission}</span>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>姓名／稱呼</span>
+                    <input data-bind="contacts:${sel.id}:name" type="text" value="${esc(sel.name)}" class="font-bold text-base" />
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>暱稱／LINE 顯示名</span>
+                    <input data-bind="contacts:${sel.id}:alias" type="text" value="${esc(sel.alias || '')}" placeholder="例：陳大哥-復興北" />
+                  </label>
+                </div>
+                <!-- Automated vs Self-Selectable Identity Role Badges -->
+                <div class="space-y-1.5 text-xs">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="text-[var(--muted-foreground)] shrink-0">系統身份：</span>
+                    ${AUTO_ROLES.map((role) => {
+                      const isLit = dRoles.includes(role);
+                      const cls = isLit
+                        ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-bold shadow-sm'
+                        : 'bg-[var(--background)] border border-dashed border-[var(--border)] text-[var(--muted-foreground)] opacity-50';
+                      return `<span data-role-kind="auto" data-role-name="${esc(role)}" data-role-lit="${isLit ? '1' : '0'}" title="${esc(autoRoleHint[role] || '')}" class="px-2.5 py-0.5 rounded-full shrink-0 whitespace-nowrap select-none ${cls}">${isLit ? '● ' : ''}${esc(role)}</span>`;
+                    }).join('')}
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="text-[var(--muted-foreground)] shrink-0">其他身份：</span>
+                    ${SELF_SELECT_ROLES.map((role) => {
+                      const isDerived = dRoles.includes(role);
+                      const isManual = (sel.manualRoles || []).includes(role);
+                      const isActive = isManual || isDerived;
+                      const cls = isActive
+                        ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-bold'
+                        : 'bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)] hover:border-[var(--primary)]';
+                      return `<button type="button" data-act="toggle-manual-role" data-cid="${sel.id}" data-role="${esc(role)}" class="px-2.5 py-0.5 rounded-full font-semibold shrink-0 whitespace-nowrap transition ${cls}">${isActive ? '✓ ' : ''}${esc(role)}${isDerived && !isManual ? '（自動）' : ''}</button>`;
+                    }).join('')}
+                  </div>
+                </div>
+              </div>
+
+              <!-- Objective Stats (NO AI value score!) -->
+              <div class="grid grid-cols-4 gap-2 text-center">
+                <div class="p-2 sm:p-2.5 rounded-xl bg-[var(--background)] border border-[var(--card-border)]">
+                  <div class="text-xl font-bold tabular-nums text-[var(--primary)]">${stats.houseCount}</div>
+                  <div class="whitespace-nowrap text-[11px] sm:text-xs text-[var(--muted-foreground)]">關聯房屋</div>
+                </div>
+                <div class="p-2 sm:p-2.5 rounded-xl bg-[var(--background)] border border-[var(--card-border)]">
+                  <div class="text-xl font-bold tabular-nums text-[var(--primary)]">${stats.closedDealCount}</div>
+                  <div class="whitespace-nowrap text-[11px] sm:text-xs text-[var(--muted-foreground)]">歷史成交</div>
+                </div>
+                <div class="p-2 sm:p-2.5 rounded-xl bg-[var(--background)] border border-[var(--card-border)]">
+                  <div class="text-xl font-bold tabular-nums text-[var(--accent)]">${stats.referralCount}</div>
+                  <div class="whitespace-nowrap text-[11px] sm:text-xs text-[var(--muted-foreground)]">介紹人數</div>
+                </div>
+                <div class="p-2 sm:p-2.5 rounded-xl bg-[var(--background)] border border-[var(--card-border)]">
+                  <div class="text-xl font-bold tabular-nums">${stats.daysSince === null ? '—' : stats.daysSince}</div>
+                  <div class="whitespace-nowrap text-[11px] sm:text-xs text-[var(--muted-foreground)]">距上次(天)</div>
+                </div>
+              </div>
+
+              <!-- Multi-Phone Manager -->
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="font-bold text-xs text-[var(--foreground)] whitespace-nowrap">📞 聯絡電話</div>
+                  <button data-act="add-contact-phone" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增電話</button>
+                </div>
+                ${(sel.phones || []).length === 0 ? `
+                  <div class="text-xs text-[var(--muted-foreground)]">尚未登錄電話，點右上角「＋ 新增電話」。</div>
+                ` : `
+                  <div class="space-y-2">
+                    ${sel.phones.map((ph, idx) => {
+                      const dupOthers = ph.phoneKey ? db.contacts.filter((other) => other.id !== sel.id && (other.phones || []).some((op) => op.phoneKey === ph.phoneKey)) : [];
+                      const telHref = ph.raw ? `tel:${ph.raw.replace(/[^\d+#*]/g, '')}` : '';
+                      return `
+                        <div class="space-y-1">
+                          <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
+                            <select data-phone-field="label" data-cid="${sel.id}" data-idx="${idx}" class="w-28 shrink-0 bg-[var(--card)]">
+                              ${PHONE_LABELS.map((lb) => `<option value="${lb}" ${(ph.label || '手機') === lb ? 'selected' : ''}>${lb}</option>`).join('')}
+                            </select>
+                            <input data-phone-field="raw" data-cid="${sel.id}" data-idx="${idx}" type="tel" value="${esc(ph.raw || '')}" placeholder="例：0912-345-678 或 02-2712-8899#205" class="flex-1 min-w-[140px] bg-[var(--card)]" />
+                            <div class="flex items-center gap-1 shrink-0">
+                              ${telHref ? `<a href="${telHref}" class="hb-btn px-2.5 py-1.5 rounded-[10px] text-xs font-bold btn-accent inline-block" title="立即撥號">撥號</a>` : ''}
+                              ${ph.raw ? `<button data-act="copy-phone" data-val="${esc(ph.raw)}" class="px-2 py-1.5 rounded-[10px] text-xs font-semibold border border-[var(--border)] bg-[var(--card)]" title="複製號碼">複製</button>` : ''}
+                              <button data-act="rm-contact-phone" data-cid="${sel.id}" data-idx="${idx}" class="px-2 py-1.5 rounded-[10px] text-xs font-semibold btn-danger-outline" title="移除這支電話">✕</button>
+                            </div>
+                          </div>
+                          ${dupOthers.length ? `<div class="text-xs text-[var(--warning)] font-semibold">⚠ 此號碼與「${esc(dupOthers.map((x) => x.name).join('、'))}」重複，請確認是否為同一人。</div>` : ''}
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                `}
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>聯絡權限</span>
+                  <select data-bind="contacts:${sel.id}:contactPermission">${CONTACT_PERMISSIONS.map((p) => `<option value="${p}" ${sel.contactPermission === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
+                </label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>維繫層級</span>
+                  <select data-bind="contacts:${sel.id}:careTier">${CARE_TIERS.map((p) => `<option value="${p}" ${sel.careTier === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
+                </label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>關懷週期（天）</span>
+                  <input data-bind="contacts:${sel.id}:careCycleDays" type="number" value="${sel.careCycleDays || 0}" />
+                </label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>偏好管道</span>
+                  <select data-bind="contacts:${sel.id}:preferredChannel">${PREFERRED_CHANNELS.map((p) => `<option value="${p}" ${sel.preferredChannel === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
+                </label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>LINE ID</span>
+                  <input data-bind="contacts:${sel.id}:lineId" type="text" value="${esc(sel.lineId || '')}" />
+                </label>
+                <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3"><span>通訊地址</span>
+                  <input data-bind="contacts:${sel.id}:mailAddress" type="text" value="${esc(sel.mailAddress || '')}" />
+                </label>
+              </div>
+
+              <!-- Special Dates (Calendar Picker + Note) -->
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="font-bold text-xs text-[var(--foreground)] whitespace-nowrap">📅 日期備註</div>
+                  <button data-act="add-special-date" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增日期</button>
+                </div>
+                ${(sel.specialDates || []).length === 0 ? `
+                  <div class="text-xs text-[var(--muted-foreground)]">尚未設定日期，點右上角「＋ 新增日期」。</div>
+                ` : `
+                  <div class="space-y-2">
+                    ${sel.specialDates.map((sd, idx) => `
+                      <div class="flex flex-col sm:flex-row sm:items-center gap-1.5">
+                        <input data-sdate-field="date" data-cid="${sel.id}" data-idx="${idx}" type="date" value="${esc(sd.date || '')}" class="w-full sm:w-40 shrink-0 bg-[var(--card)]" />
+                        <div class="flex items-center gap-1.5 flex-1 min-w-0">
+                          <input data-sdate-field="note" data-cid="${sel.id}" data-idx="${idx}" type="text" value="${esc(sd.note || '')}" placeholder="備註（例：生日、紀念日...等）" class="flex-1 min-w-0 bg-[var(--card)]" />
+                          <button data-act="rm-special-date" data-cid="${sel.id}" data-idx="${idx}" class="px-2.5 py-1.5 rounded-[10px] text-xs font-semibold btn-danger-outline shrink-0" title="刪除此日期">✕</button>
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                `}
+              </div>
+
+              <!-- 第二段：中間｜關聯區 -->
+              <section class="pt-4 border-t border-[var(--card-border)] space-y-3 text-xs">
+                <div class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">關聯區</span>
+                  <span class="text-[var(--muted-foreground)]">名下房屋 · 購屋需求 · 社區窗口 · 相關人脈</span>
+                </div>
+
+                <!-- Linked Houses (Owned), Demands & Communities (3-col) -->
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div class="space-y-1.5">
+                    <div class="flex items-center justify-between gap-1">
+                      <div class="font-bold whitespace-nowrap">名下房屋（${ownedHouses.length}）</div>
+                      <button type="button" data-act="open-contact-link-house" data-id="${sel.id}" class="text-xs font-semibold text-[var(--primary)] hover:underline shrink-0 whitespace-nowrap">＋ 關聯房屋</button>
+                    </div>
+                    ${ownedHouses.map((h) => `
+                      <div class="flex items-center gap-1 rounded-lg bg-[var(--background)] px-2 py-1.5">
+                        <button data-act="jump-entity" data-type="house" data-id="${h.id}" class="flex-1 min-w-0 text-left hover:text-[var(--primary)] truncate">${esc(h.title || getHouseAssetTag(h).code)}</button>
+                        <button type="button" data-act="contact-unlink-house" data-cid="${sel.id}" data-house="${h.id}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] shrink-0 px-1" title="移除屋主關聯">✕</button>
+                      </div>
+                    `).join('') || '<div class="text-[var(--muted-foreground)]">無</div>'}
+                  </div>
+                  <div class="space-y-1.5">
+                    <div class="flex items-center justify-between gap-1">
+                      <div class="font-bold whitespace-nowrap">購屋需求單（${demands.length}）</div>
+                      <button type="button" data-act="open-new-demand" data-cid="${sel.id}" class="text-xs font-semibold text-[var(--primary)] hover:underline shrink-0 whitespace-nowrap">＋ 新增需求</button>
+                    </div>
+                    ${demands.map((d) => `<button data-act="jump-entity" data-type="demand" data-id="${d.id}" class="block w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--background)] hover:text-[var(--primary)] truncate" title="點擊編輯購屋需求單">${d.budgetMax}萬 · ${esc(d.status)}${d.prefDistricts?.length ? ` · ${esc(d.prefDistricts.slice(0, 2).join('/'))}` : ''}</button>`).join('') || '<div class="text-[var(--muted-foreground)]">無</div>'}
+                  </div>
+                  <div class="space-y-1.5">
+                    <div class="flex items-center justify-between gap-1">
+                      <div class="font-bold whitespace-nowrap">關聯社區（${linkedComms.length}）</div>
+                      <button type="button" data-act="open-contact-link-comm" data-id="${sel.id}" class="text-xs font-semibold text-[var(--primary)] hover:underline shrink-0 whitespace-nowrap">＋ 關聯社區</button>
+                    </div>
+                    ${linkedComms.map((cm) => `
+                      <div class="flex items-center gap-1 rounded-lg bg-[var(--background)] px-2 py-1.5">
+                        <button data-act="jump-entity" data-type="community" data-id="${cm.id}" class="flex-1 min-w-0 text-left hover:text-[var(--primary)] truncate">🏢 ${esc(cm.title)}${cm.district ? `（${esc(cm.district)}）` : ''}</button>
+                        <button type="button" data-act="comm-unlink-contact" data-comm="${cm.id}" data-contact="${sel.id}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] shrink-0 px-1" title="移除社區關聯">✕</button>
+                      </div>
+                    `).join('') || '<div class="text-[var(--muted-foreground)]">無</div>'}
+                  </div>
+                </div>
+
+                <!-- Directed relations & Referrals -->
+                <div class="pt-2 border-t border-[var(--card-border)] space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="font-bold">👥 相關人脈（家人／代理／介紹）（${(sel.relatedContacts || []).length}）</div>
+                    <button type="button" data-act="open-contact-link-related" data-id="${sel.id}" class="text-xs font-semibold text-[var(--primary)] hover:underline shrink-0 whitespace-nowrap">＋ 關聯人脈</button>
+                  </div>
+                  ${(sel.relatedContacts || []).length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未關聯家人、代理人、合夥人或介紹人脈。</div>` : sel.relatedContacts.map((rc, idx) => {
+                    const t = getContact(rc.targetContactId);
+                    return `<div class="p-2 rounded-lg bg-[var(--background)] flex flex-wrap items-center justify-between gap-2">
+                      <span class="min-w-0"><b>${esc(rc.relationType)}</b>${rc.direction ? `（${esc(rc.direction)}）` : ''} → <button data-act="jump-entity" data-type="contact" data-id="${rc.targetContactId}" class="text-[var(--primary)] font-semibold hover:underline">${esc(t?.name || rc.targetContactId)}</button></span>
+                      <div class="flex items-center gap-2 shrink-0">
+                        <span class="${rc.hasPOA ? 'text-[var(--success)] font-bold' : 'text-[var(--muted-foreground)]'}">${rc.hasPOA ? '✓ 具代理權' : '無代理權'}${rc.authDocNote ? ` · ${esc(rc.authDocNote)}` : ''}</span>
+                        <button type="button" data-act="contact-unlink-related" data-cid="${sel.id}" data-idx="${idx}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] px-1" title="移除人脈關聯">✕</button>
+                      </div>
+                    </div>`;
+                  }).join('')}
+                  ${refBy ? `<div>介紹來源：<button data-act="jump-entity" data-type="contact" data-id="${refBy.id}" class="text-[var(--primary)] font-semibold hover:underline">${esc(refBy.name)}</button>（${esc(sel.referralNote)}）</div>` : ''}
+                  ${refChildren.length ? `<div>他介紹的人：${refChildren.map((c) => `<button data-act="jump-entity" data-type="contact" data-id="${c.id}" class="text-[var(--primary)] font-semibold hover:underline mr-2">${esc(c.name)}</button>`).join('')}</div>` : ''}
+                </div>
+
+                <!-- Reverse lookup: Other Related Houses (NOT ownership!) -->
+                ${relatedHouses.length ? `
+                  <div class="pt-2 border-t border-[var(--card-border)] space-y-1.5">
+                    <div class="font-bold">🤝 其他相關房屋（非產權屋主・${relatedHouses.length}）</div>
+                    <div class="space-y-1">
+                      ${relatedHouses.map((item) => `
+                        <button type="button" data-act="jump-entity" data-type="house" data-id="${item.house.id}" class="w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--background)] hover:text-[var(--primary)] flex flex-wrap items-center justify-between gap-1.5">
+                          <span class="font-semibold truncate">${esc(item.house.title || getHouseAssetTag(item.house).code)}</span>
+                          <span class="flex items-center gap-1 shrink-0">
+                            <span class="px-1.5 py-0.5 rounded tint-warning font-semibold">${esc(item.role)}</span>
+                            ${item.note ? `<span class="text-[var(--muted-foreground)]">${esc(item.note)}</span>` : ''}
+                          </span>
+                        </button>
+                      `).join('')}
+                    </div>
+                  </div>
+                ` : ''}
+              </section>
+
+              <!-- 第三段：下方｜歷史交流 -->
+              ${renderActivityTimeline('contact', sel.id, '')}
+            </div>
+          `}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+
+// =========================================================================
+// 11. Modals (Deduplication, Promote, Price Drop, Offer, Letter, Share, Complete, Quick Log, Legacy Import)
+// =========================================================================
+function openModal(html) {
+  document.getElementById('modal-box').innerHTML = html;
+  document.getElementById('modal-root').classList.remove('hidden');
+}
+function closeModal() {
+  document.getElementById('modal-root').classList.add('hidden');
+  document.getElementById('modal-box').innerHTML = '';
+}
+
+function openSharePreviewModal(listingId) {
+  const l = getListing(listingId);
+  const h = getHouse(l?.houseId);
+  if (!l || !h) return;
+  const flOnly = (String(h.addressRaw || '').match(/(\d+(?:樓|F|f))/)?.[1]) || h.floor || '詳洽';
+  const cleanTitle = (h.title || '').split('（')[0].trim();
+  const city = h.city || '台北市';
+  const dist = h.district || '中山區';
+  const unitTxt = calcUnitPrice(l.priceAsk, h.pingTotal);
+  const parkTxt = h.parkingType && h.parkingType !== '無'
+    ? `${h.parkingType}${h.parkingNote ? `（${h.parkingNote}）` : ''}`
+    : '無車位';
+
+  const bulletText = [
+    `【${city}${dist}精選推薦】${cleanTitle}`,
+    `開價：${l.priceAsk} 萬（${unitTxt}）`,
+    `類型：${h.buildingType}｜樓層：${flOnly}`,
+    `坪數：權狀 ${h.pingTotal || 0} 坪${h.pingMain ? `（主建 ${h.pingMain} 坪）` : ''}`,
+    `車位：${parkTxt}`,
+    h.builtDate ? `屋齡／完工：${h.builtDate}` : '',
+    `看屋：歡迎私訊或來電預約賞屋`,
+  ].filter(Boolean).join('\n');
+
+  const hashCity = `#${city.replace(/\s+/g, '')}`;
+  const hashDist = `#${dist.replace(/\s+/g, '')}`;
+  const hashType = `#${String(h.buildingType || '好房').replace(/[／/\s]+/g, '')}`;
+  const socialText = [
+    `🔥【${dist}好案推薦】${cleanTitle}`,
+    `💰 總價 ${l.priceAsk} 萬（單價約 ${unitTxt}）`,
+    `🏠 ${h.buildingType}｜${flOnly}｜權狀 ${h.pingTotal || 0} 坪${h.pingMain ? `（主建 ${h.pingMain} 坪）` : ''}`,
+    `🚗 車位：${parkTxt}${h.builtDate ? `｜完工：${h.builtDate}` : ''}`,
+    `📩 歡迎同業配案／買方私訊約看，現場感受最準！`,
+    ``,
+    `${hashCity} ${hashDist} ${hashType} #買房推薦 #住商不動產`,
+  ].join('\n');
+
+  let mode = 'bullet';
+
+  function renderShareBody() {
+    const currentText = mode === 'bullet' ? bulletText : socialText;
+    openModal(`
+      <div class="space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-base">配案／對外分享預覽（已自動遮蔽私密欄位）</h3>
+          <button id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)]">✕</button>
+        </div>
+        <div class="inline-flex bg-[var(--background)] border border-[var(--border)] rounded-xl p-0.5 w-full">
+          <button type="button" id="sh-mode-bullet" class="flex-1 py-1.5 rounded-lg text-xs font-bold ${mode === 'bullet' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">📋 條列介紹版</button>
+          <button type="button" id="sh-mode-social" class="flex-1 py-1.5 rounded-lg text-xs font-bold ${mode === 'social' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">💬 LINE 群組／社團短文案（含 #標籤）</button>
+        </div>
+        <div class="text-xs tint-success p-2.5 rounded-lg">
+          ✓ 兩種格式皆強制排除：<code>priceBottom</code>（內部參考底價及來源／可信度）、<code>owners[]</code>、<code>ownerMailAddress</code>、<code>acquiredNote</code>、<code>viewingRule</code> 內部備註、<code>ActivityLog</code>、<code>OfferHistory</code>。
+        </div>
+        <pre id="share-pre" class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs whitespace-pre-wrap leading-relaxed font-sans">${esc(currentText)}</pre>
+        <button id="btn-copy-share" class="w-full py-2.5 rounded-xl text-sm font-bold btn-primary">📋 複製${mode === 'bullet' ? '條列配案文字' : 'LINE／社團短文案'}</button>
+      </div>
+    `);
+    document.getElementById('m-close').onclick = closeModal;
+    document.getElementById('sh-mode-bullet').onclick = () => { mode = 'bullet'; renderShareBody(); };
+    document.getElementById('sh-mode-social').onclick = () => { mode = 'social'; renderShareBody(); };
+    document.getElementById('btn-copy-share').onclick = () => {
+      navigator.clipboard?.writeText(currentText).catch(() => {});
+      showToast(mode === 'bullet' ? '已複製安全條列配案文案' : '已複製 LINE／社團短文案（已去敏）');
+    };
+  }
+  renderShareBody();
+}
+
+function openPriceChangeModal(listingId) {
+  const l = getListing(listingId);
+  if (!l) return;
+  openModal(`
+    <form id="f-price" class="space-y-3">
+      <div class="flex items-center justify-between"><h3 class="font-bold text-base">調價紀錄 PriceHistory</h3><button type="button" id="m-close">✕</button></div>
+      <div class="text-xs text-[var(--muted-foreground)]">目前開價：<b>${l.priceAsk} 萬</b>（原始開價 ${l.priceAskOriginal} 萬）。降價後系統會立即重算配對並標記「降價新符合！」。</div>
+      <label class="text-xs space-y-1 block"><span>新開價（萬）</span><input id="pc-new" type="number" step="any" value="${l.priceAsk}" required /></label>
+      <label class="text-xs space-y-1 block"><span>調價原因</span><input id="pc-reason" type="text" placeholder="例：屋主配合降價搶看屋" /></label>
+      <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">確認調價並重算配對</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('f-price').onsubmit = (e) => {
+    e.preventDefault();
+    const np = Number(document.getElementById('pc-new').value);
+    if (!np || np <= 0 || np === l.priceAsk) return;
+    const old = l.priceAsk;
+    const reason = document.getElementById('pc-reason').value.trim();
+    db.priceHistory.push({ id: genId('PH'), listingId: l.id, changedAt: todayStr(), oldPrice: old, newPrice: np, reason });
+    l.priceAsk = np;
+    l.updatedAt = nowIso();
+    db.activityLogs.push({ id: genId('AL'), date: todayStr(), type: '狀態異動', direction: '內部紀錄', note: `開價調整：${old} 萬 → ${np} 萬${reason ? `（${reason}）` : ''}`, contactIds: [], houseId: l.houseId, refType: 'listing', refId: l.id, isSystem: true, createdAt: nowIso() });
+    closeModal();
+    persist(`已調價為 ${np} 萬並即時重算配對`);
+    render();
+  };
+}
+
+function openOfferModal(listingId, demandId) {
+  const l = getListing(listingId), d = getDemand(demandId), h = getHouse(l?.houseId), b = getContact(d?.buyerContactId);
+  if (!l || !d) return;
+  openModal(`
+    <form id="f-offer" class="space-y-3">
+      <div class="flex items-center justify-between"><h3 class="font-bold text-base">新增出價／斡旋 OfferHistory</h3><button type="button" id="m-close">✕</button></div>
+      <div class="text-xs text-[var(--muted-foreground)]">${esc(b?.name)} ⇄ ${esc(h?.title)}（開價 ${l.priceAsk} 萬）</div>
+      <div class="grid grid-cols-2 gap-2.5">
+        <label class="text-xs space-y-1 block"><span>出價（萬）</span><input id="of-price" type="number" step="any" required /></label>
+        <label class="text-xs space-y-1 block"><span>屋主還價（萬）</span><input id="of-counter" type="number" step="any" /></label>
+        <label class="text-xs space-y-1 block"><span>出價形式</span><select id="of-type">${OFFER_TYPES.map((t) => `<option>${t}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block"><span>斡旋結果</span><select id="of-res">${OFFER_RESULTS.map((t) => `<option>${t}</option>`).join('')}</select></label>
+      </div>
+      <label class="text-xs space-y-1 block"><span>備註</span><input id="of-note" type="text" /></label>
+      <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">記錄斡旋並同步更新狀態</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('f-offer').onsubmit = (e) => {
+    e.preventDefault();
+    const m = ensureMatchRecord(listingId, demandId);
+    const price = Number(document.getElementById('of-price').value);
+    const counter = Number(document.getElementById('of-counter').value) || 0;
+    const type = document.getElementById('of-type').value;
+    const res = document.getElementById('of-res').value;
+    const note = document.getElementById('of-note').value.trim();
+    db.offerHistory.push({ id: genId('OF'), matchId: m.id, listingId, demandId, offerDate: todayStr(), offerPrice: price, offerType: type, result: res, counterPrice: counter, note, createdAt: nowIso() });
+    m.stage = res === '合意成交' ? '已成交' : '出價／斡旋';
+    if (res === '合意成交') {
+      l.status = '已成交'; l.closedDate = todayStr(); l.closedPrice = price;
+      d.status = '已成交'; d.closedListingId = l.id;
+    } else {
+      l.status = '收斡議價中';
+    }
+    db.activityLogs.push({ id: genId('AL'), date: todayStr(), type: '出價斡旋', direction: '主動聯繫', note: `${b?.name} ${type} ${price}萬（${res}）${counter ? `，屋主還價 ${counter}萬` : ''}`, contactIds: [d.buyerContactId], houseId: l.houseId, refType: 'match', refId: m.id, isSystem: false, createdAt: nowIso() });
+    if (res === '議價中') {
+      const dk = `match:${m.id}:offer_followup`;
+      if (!db.reminders.some((r) => r.status === 'open' && r.dedupKey === dk)) {
+        const newRem = { id: genId('R'), sourceType: 'match', sourceId: m.id, kind: 'offer_followup', dedupKey: dk, title: `${h?.title}：追蹤 ${b?.name} ${price}萬斡旋`, dueDate: todayStr(), dueTime: '', gcalEventId: '', contactIds: [d.buyerContactId], isContractObligation: false, status: 'open', snoozeCount: 0, originLogId: '', completedAt: null, createdAt: nowIso(), updatedAt: nowIso() };
+        db.reminders.push(newRem);
+        syncReminderToCalendar('upsert', newRem);
+      }
+    }
+    closeModal();
+    persist('已寫入斡旋歷程並更新狀態');
+    render();
+  };
+}
+
+function openLetterModal(devCaseId) {
+  const dv = getDevCase(devCaseId);
+  const h = getHouse(dv?.houseId);
+  const ls = getDevLetterSummary(devCaseId);
+  openModal(`
+    <form id="f-letter" class="space-y-3">
+      <div class="flex items-center justify-between"><h3 class="font-bold text-base">新增開發信紀錄（第 ${ls.round + 1} 輪）</h3><button type="button" id="m-close">✕</button></div>
+      <div class="text-xs text-[var(--muted-foreground)]">${esc(h?.title)}</div>
+      <div class="grid grid-cols-2 gap-2.5">
+        <label class="text-xs space-y-1 block"><span>寄送日期</span><input id="lh-date" type="date" value="${todayStr()}" required /></label>
+        <label class="text-xs space-y-1 block"><span>信件版本</span><input id="lh-ver" type="text" value="社區實價-v${ls.round + 1}" /></label>
+      </div>
+      <label class="text-xs space-y-1 block"><span>寄送地址</span><input id="lh-addr" type="text" value="${esc(h?.ownerMailAddress || h?.addressRaw || '')}" required /></label>
+      <label class="inline-flex items-center gap-2 text-xs"><input id="lh-rep" type="checkbox" class="w-auto" />對方已回電／回應</label>
+      <label class="text-xs space-y-1 block"><span>回應內容</span><input id="lh-note" type="text" /></label>
+      <label class="text-xs space-y-1 block"><span>自動排下一輪提醒（天數後，0 為不排）</span><input id="lh-next" type="number" value="21" /></label>
+      <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">儲存開發信紀錄</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('f-letter').onsubmit = (e) => {
+    e.preventDefault();
+    const sentAt = document.getElementById('lh-date').value;
+    const round = ls.round + 1;
+    const sentAddress = document.getElementById('lh-addr').value.trim();
+    const ver = document.getElementById('lh-ver').value.trim();
+    const replied = document.getElementById('lh-rep').checked;
+    const resp = document.getElementById('lh-note').value.trim();
+    db.letterHistory.push({ id: genId('LH'), devCaseId, houseId: dv.houseId, round, sentAt, sentAddress, templateVersion: ver, replied, responseNote: resp, createdAt: nowIso() });
+    db.activityLogs.push({ id: genId('AL'), date: sentAt, type: '寄開發信', direction: '主動聯繫', note: `寄出第 ${round} 輪開發信（${ver}）至 ${sentAddress}${resp ? `｜${resp}` : ''}`, contactIds: (h?.owners || []).map((o) => o.contactId), houseId: dv.houseId, communityId: h?.communityId || '', listingId: '', refType: 'devCase', refId: devCaseId, isSystem: false, createdAt: nowIso() });
+    // Close previous open letter reminder & remove from CRM calendar
+    db.reminders.forEach((r) => {
+      if (r.status === 'open' && r.sourceType === 'devCase' && r.sourceId === devCaseId && r.kind === 'letter_next_round') {
+        const snap = { ...r };
+        r.status = 'done'; r.completedAt = nowIso(); r.gcalEventId = '';
+        syncReminderToCalendar('delete', snap);
+      }
+    });
+    const nextDays = Number(document.getElementById('lh-next').value) || 0;
+    if (nextDays > 0 && !replied) {
+      const newRem = { id: genId('R'), sourceType: 'devCase', sourceId: devCaseId, kind: 'letter_next_round', dedupKey: `devCase:${devCaseId}:letter_next_round`, title: `${h?.title}：寄出第 ${round + 1} 輪開發信`, dueDate: addDays(sentAt, nextDays), dueTime: '', gcalEventId: '', contactIds: (h?.owners || []).map((o) => o.contactId), isContractObligation: false, status: 'open', snoozeCount: 0, originLogId: '', completedAt: null, createdAt: nowIso(), updatedAt: nowIso() };
+      db.reminders.push(newRem);
+      syncReminderToCalendar('upsert', newRem);
+    }
+    closeModal();
+    persist(`已寫入第 ${round} 輪開發信紀錄`);
+    render();
+  };
+}
+
+function openPromoteDevModal(devCaseId) {
+  const dv = getDevCase(devCaseId);
+  const h = getHouse(dv?.houseId);
+  if (!dv || !h) return;
+  openModal(`
+    <form id="f-prom" class="space-y-3">
+      <div class="flex items-center justify-between"><h3 class="font-bold text-base">✓ 簽回委託 → 建立 Listing（免重填 House）</h3><button type="button" id="m-close">✕</button></div>
+      <div class="text-xs bg-[var(--background)] border border-[var(--border)] p-2.5 rounded-lg">
+        同一筆房屋主檔 <b>${esc(getHouseAssetTag(h).full)}｜${esc(h.title)}</b> 將直接掛上新的 <code>Listing</code>，原 <code>DevCase</code> 標記為「已簽回」並完整保留歷史。
+      </div>
+      <div class="grid grid-cols-2 gap-2.5">
+        <label class="text-xs space-y-1 block"><span>來源</span><select id="pm-src">${LISTING_SOURCES.map((s) => `<option>${s}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block"><span>委託類型</span><select id="pm-ct">${CONTRACT_TYPES.map((s) => `<option>${s}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block"><span>委託開價（萬）</span><input id="pm-ask" type="number" step="any" value="${dv.estPriceAsk || ''}" required /></label>
+        <label class="text-xs space-y-1 block"><span>委託到期日</span><input id="pm-end" type="date" value="${addDays(todayStr(), 90)}" /></label>
+        <label class="text-xs space-y-1 block"><span>內部參考底價（萬，選填）</span><input id="pm-bot" type="number" step="any" /></label>
+        <label class="text-xs space-y-1 block"><span>底價來源</span><select id="pm-bot-src">${BOTTOM_PRICE_SOURCES.map((s) => `<option>${s}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block col-span-2"><span>資訊可信度</span><select id="pm-bot-conf">${BOTTOM_PRICE_CONFIDENCE.map((s) => `<option>${s}</option>`).join('')}</select></label>
+      </div>
+      <div class="text-xs text-[var(--muted-foreground)]">底價僅供內部研判，不會出現在配案分享預覽或對外匯出；非個人案記錄底價不代表取得對外議價授權。</div>
+      <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold bg-[var(--success)] text-[var(--primary-foreground)]">確認簽回並進入「2. 銷售」配對</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('pm-src').onchange = (ev) => {
+    const v = ev.target.value;
+    document.getElementById('pm-bot-src').value = v === '個人' ? '屋主委託書' : v === '公司' ? '同事告知' : '配案窗口提供';
+    document.getElementById('pm-bot-conf').value = v === '個人' ? '書面確認' : '口頭參考';
+  };
+  document.getElementById('f-prom').onsubmit = (e) => {
+    e.preventDefault();
+    const ask = Number(document.getElementById('pm-ask').value);
+    const lId = genId('L');
+    const l = {
+      id: lId, houseId: h.id, source: document.getElementById('pm-src').value,
+      sourceRefId: '', sourceDevCaseId: dv.id,
+      contractType: document.getElementById('pm-ct').value,
+      contractStart: todayStr(), contractEnd: document.getElementById('pm-end').value,
+      priceAskOriginal: ask, priceAsk: ask,
+      priceBottom: Number(document.getElementById('pm-bot').value) || 0,
+      priceBottomSource: document.getElementById('pm-bot-src').value,
+      priceBottomConfidence: document.getElementById('pm-bot-conf').value,
+      status: '銷售中', viewingRule: '', externalRef: '', closedDate: '', closedPrice: 0, closedNote: '',
+      createdAt: nowIso(), updatedAt: nowIso(), archivedAt: null,
+    };
+    db.listings.unshift(l);
+    dv.status = '已簽回';
+    dv.promotedListingId = lId;
+    dv.updatedAt = nowIso();
+    db.activityLogs.push({ id: genId('AL'), date: todayStr(), type: '狀態異動', direction: '內部紀錄', note: `開發單 ${dv.id} 簽回委託，建立庫存 ${lId}（${l.source}・開價 ${ask}萬）。`, contactIds: (h.owners || []).map((o) => o.contactId), houseId: h.id, refType: 'listing', refId: lId, isSystem: true, createdAt: nowIso() });
+    ui.tab = 'sales'; ui.salesSub = 'listing'; ui.selectedListingId = lId; ui.mobileDetailOpen = true;
+    closeModal();
+    persist('已簽回轉入庫存並保留完整開發歷程');
+    render();
+  };
+}
+
+
+function openNewHouseModal(opts = {}) {
+  let matchedCommId = '';
+  openModal(`
+    <form id="f-newhouse" class="space-y-3">
+      <div class="flex items-center justify-between"><h3 class="font-bold text-base">新增房屋主檔（雙重防重＋智慧社區比對）</h3><button type="button" id="m-close">✕</button></div>
+      <div class="grid grid-cols-2 gap-2.5">
+        <label class="text-xs space-y-1 block col-span-2"><span>顯示案名</span><input id="nh-title" type="text" placeholder="例：建國北路二段三房" required /></label>
+        <label class="text-xs space-y-1 block col-span-2"><span>所屬社區名稱（選填・需與地址相似度 ≥70% 才會自動建議歸類）</span><input id="nh-comm-name" type="text" placeholder="例：興安華城（空白不自動歸入其他社區）" /></label>
+        <label class="text-xs space-y-1 block"><span>縣市</span><input id="nh-city" type="text" value="台北市" required /></label>
+        <label class="text-xs space-y-1 block"><span>行政區</span><input id="nh-dist" type="text" value="中山區" required /></label>
+        <label class="text-xs space-y-1 block col-span-2"><span>門牌地址（含樓層／戶別）</span><input id="nh-addr" type="text" placeholder="例：建國北路二段107號3樓之1" required /></label>
+        <label class="text-xs space-y-1 block col-span-2"><span>建號（選填）</span><input id="nh-reg" type="text" placeholder="例：04383-000" /></label>
+        <label class="text-xs space-y-1 block"><span>建築類型</span><select id="nh-type">${BUILDING_TYPES.map((t) => `<option>${t}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block"><span>車位</span><select id="nh-park">${PARKING_TYPES.map((t) => `<option>${t}</option>`).join('')}</select></label>
+      </div>
+      <div id="nh-dup-warn" class="hidden p-2.5 rounded-lg tint-warning text-xs space-y-1"></div>
+      <div id="nh-comm-suggest" class="hidden p-2.5 rounded-lg tint-success border border-primary-soft text-xs space-y-1"></div>
+      <button type="submit" class="w-full py-2.5 text-sm font-bold btn-primary">確認建立房屋主檔</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  const checkDup = () => {
+    const city = document.getElementById('nh-city').value;
+    const dist = document.getElementById('nh-dist').value;
+    const addr = document.getElementById('nh-addr').value;
+    const commName = document.getElementById('nh-comm-name').value;
+    const hits = findDuplicateHouses(document.getElementById('nh-reg').value, city, dist, addr);
+    const box = document.getElementById('nh-dup-warn');
+    if (hits.length) {
+      box.classList.remove('hidden');
+      box.innerHTML = `<div class="font-bold">⚠ 偵測到疑似重複房屋（請確認是否同一間）：</div>` + hits.map((x) => `<div>• ${esc(getHouseAssetTag(x.house).full)}｜${esc(getHouseDisplayTitle(x.house))} — ${x.reason}</div>`).join('');
+    } else box.classList.add('hidden');
+
+    const cBox = document.getElementById('nh-comm-suggest');
+    const cHit = matchCommunityByNameAndAddress(commName, city, dist, addr);
+    if (cHit?.community) {
+      matchedCommId = cHit.community.id;
+      cBox.classList.remove('hidden');
+      cBox.innerHTML = `
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none font-semibold text-[var(--primary)]">
+          <input id="nh-bind-comm" type="checkbox" checked class="accent-[var(--primary)]" />
+          <span>🏢 自動歸類至「${esc(cHit.community.title)}」（社區同名＋地址相似度 ${Math.round(cHit.similarity * 100)}%）</span>
+        </label>
+      `;
+    } else {
+      matchedCommId = '';
+      cBox.classList.add('hidden');
+    }
+  };
+  ['nh-comm-name', 'nh-reg', 'nh-city', 'nh-dist', 'nh-addr'].forEach((id) => { document.getElementById(id).oninput = checkDup; });
+  document.getElementById('f-newhouse').onsubmit = (e) => {
+    e.preventDefault();
+    const city = document.getElementById('nh-city').value.trim() || '台北市';
+    const dist = document.getElementById('nh-dist').value.trim() || '中山區';
+    const addr = document.getElementById('nh-addr').value.trim();
+    const bindChk = document.getElementById('nh-bind-comm');
+    const commId = (matchedCommId && bindChk && bindChk.checked) ? matchedCommId : '';
+    const id = genId('H');
+    db.houses.unshift({ id, buildingRegNo: document.getElementById('nh-reg').value.trim(), landRegNo: '', city, district: dist, addressRaw: addr, addressKey: normalizeAddressKey(city, dist, addr), communityId: commId, title: document.getElementById('nh-title').value.trim(), buildingType: document.getElementById('nh-type').value, pingMain: 0, pingSub: 0, pingTotal: 0, pingLand: 0, parkingType: document.getElementById('nh-park').value, parkingNote: '', builtDate: '', zoning: '', owners: [], relatedContacts: [], ownerMailAddress: '', acquiredNote: '', transcriptDate: '', archiveRef: '', createdAt: nowIso(), updatedAt: nowIso(), archivedAt: null });
+    ui.selectedHouseId = id;
+    closeModal();
+    persist(commId ? `已建立房屋主檔（已自動關聯「${getComm(commId)?.title || ''}」）` : '已建立房屋主檔');
+    render();
+    if (opts?.returnToNewListing) openNewListingModal(id);
+  };
+}
+
+function openHouseMasterModal(houseId, opts = {}) {
+  const h = getHouse(houseId);
+  if (!h) { showToast('找不到該筆房屋主檔'); return; }
+  const linkedListings = db.listings.filter((l) => l.houseId === h.id);
+  const linkedDevs = db.devCases.filter((d) => d.houseId === h.id);
+  const owners = Array.isArray(h.owners) ? h.owners : [];
+  openModal(`
+    <form id="f-edit-house" class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="text-xs font-semibold text-[var(--primary)]">🏠 房屋主檔｜${esc(getHouseAssetTag(h).full)}</div>
+          <h3 class="font-bold text-base truncate">${esc(getHouseDisplayTitle(h))}</h3>
+        </div>
+        <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+      </div>
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+        <label class="text-xs space-y-1 block col-span-2 sm:col-span-3"><span>顯示案名（選填）</span><input id="eh-title" type="text" value="${esc(h.title || '')}" placeholder="留空則自動以地址顯示" /></label>
+        <label class="text-xs space-y-1 block"><span>建號</span><input id="eh-reg" type="text" value="${esc(h.buildingRegNo || '')}" /></label>
+        <label class="text-xs space-y-1 block"><span>地號</span><input id="eh-land" type="text" value="${esc(h.landRegNo || '')}" /></label>
+        <label class="text-xs space-y-1 block col-span-2 sm:col-span-1"><span>所屬社區</span><select id="eh-comm"><option value="">（無）</option>${db.communities.map((c) => `<option value="${c.id}" ${h.communityId === c.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block"><span>縣市</span><input id="eh-city" type="text" value="${esc(h.city || '台北市')}" /></label>
+        <label class="text-xs space-y-1 block"><span>行政區</span><input id="eh-dist" type="text" value="${esc(h.district || '中山區')}" /></label>
+        <label class="text-xs space-y-1 block col-span-2 sm:col-span-3"><span>門牌地址（含樓層／戶別）</span><input id="eh-addr" type="text" value="${esc(h.addressRaw || '')}" /></label>
+        <label class="text-xs space-y-1 block col-span-2 sm:col-span-3"><span>房東戶籍地／通訊地址</span><input id="eh-mail" type="text" value="${esc(h.ownerMailAddress || '')}" /></label>
+        <label class="text-xs space-y-1 block"><span>建築類型</span><select id="eh-type">${BUILDING_TYPES.map((t) => `<option value="${esc(t)}" ${h.buildingType === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block"><span>車位</span><select id="eh-park">${PARKING_TYPES.map((p) => `<option value="${esc(p)}" ${h.parkingType === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block"><span>使用分區</span><input id="eh-zoning" type="text" value="${esc(h.zoning || '')}" /></label>
+        <label class="text-xs space-y-1 block"><span>主建實坪</span><input id="eh-pmain" type="number" step="any" value="${h.pingMain || 0}" /></label>
+        <label class="text-xs space-y-1 block"><span>權狀總坪</span><input id="eh-ptotal" type="number" step="any" value="${h.pingTotal || 0}" /></label>
+      </div>
+      <label class="text-xs space-y-1 block"><span>取得方式、持有年限與稅期備註</span><textarea id="eh-acq" rows="2">${esc(h.acquiredNote || '')}</textarea></label>
+      <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs space-y-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-bold">共有屋主（${owners.length}）</span>
+          <button type="button" id="eh-add-owner" class="text-[var(--primary)] font-semibold hover:underline">＋ 關聯屋主</button>
+        </div>
+        ${owners.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未關聯正式屋主 Contact。</div>` : owners.map((o, idx) => {
+          const oc = getContact(o.contactId);
+          return `<div class="flex items-center justify-between gap-2 bg-[var(--card)] px-2 py-1 rounded-lg border border-[var(--card-border)]"><span><b>${esc(oc?.name || o.contactId)}</b>${o.shareRatio ? `（持分 ${esc(o.shareRatio)}）` : ''}</span><button type="button" data-eh-rm-owner="${idx}" class="text-[var(--error)] font-semibold">移除</button></div>`;
+        }).join('')}
+      </div>
+      ${(linkedListings.length || linkedDevs.length) ? `
+        <div class="flex flex-wrap gap-1.5 text-xs">
+          ${linkedListings.map((l) => `<button type="button" data-eh-jump="listing:${l.id}" class="px-2.5 py-1 rounded-lg tint-primary font-semibold">前往銷售庫存（${esc(l.source)}案・${l.priceAsk}萬）→</button>`).join('')}
+          ${linkedDevs.map((d) => `<button type="button" data-eh-jump="devCase:${d.id}" class="px-2.5 py-1 rounded-lg tint-muted font-semibold">前往開發單（${esc(d.status)}）→</button>`).join('')}
+        </div>
+      ` : ''}
+      <div class="flex items-center gap-2 pt-1">
+        <button type="button" id="eh-del-house" class="px-3.5 py-2.5 rounded-xl text-xs font-bold btn-danger-outline shrink-0 whitespace-nowrap">刪除房屋</button>
+        <button type="submit" class="flex-1 py-2.5 rounded-xl text-sm font-bold btn-primary">儲存房屋主檔變更</button>
+      </div>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = () => {
+    if (typeof opts.onReturn === 'function') opts.onReturn();
+    else closeModal();
+  };
+  document.getElementById('eh-del-house').onclick = () => {
+    openDeleteEntityModal('house', h.id, { onAfterDelete: opts.onReturn });
+  };
+  const addOwnerBtn = document.getElementById('eh-add-owner');
+  if (addOwnerBtn) addOwnerBtn.onclick = () => openAddOwnerModal(h.id);
+  document.querySelectorAll('[data-eh-rm-owner]').forEach((b) => {
+    b.onclick = () => {
+      h.owners.splice(Number(b.dataset.ehRmOwner), 1);
+      h.updatedAt = nowIso();
+      persist('已移除屋主關聯');
+      render();
+      openHouseMasterModal(h.id, opts);
+    };
+  });
+  document.querySelectorAll('[data-eh-jump]').forEach((b) => {
+    b.onclick = () => {
+      const [jt, jid] = b.dataset.ehJump.split(':');
+      closeModal();
+      if (jt === 'listing') { ui.tab = 'sales'; ui.salesSub = 'listing'; ui.selectedListingId = jid; }
+      else if (jt === 'devCase') { ui.tab = 'dev'; ui.devSub = 'devCase'; ui.selectedDevId = jid; }
+      ui.mobileDetailOpen = true;
+      render();
+    };
+  });
+  document.getElementById('f-edit-house').onsubmit = (e) => {
+    e.preventDefault();
+    h.title = document.getElementById('eh-title').value.trim();
+    h.buildingRegNo = document.getElementById('eh-reg').value.trim();
+    h.landRegNo = document.getElementById('eh-land').value.trim();
+    h.communityId = document.getElementById('eh-comm').value;
+    h.city = document.getElementById('eh-city').value.trim() || '台北市';
+    h.district = document.getElementById('eh-dist').value.trim() || '中山區';
+    h.addressRaw = document.getElementById('eh-addr').value.trim();
+    h.addressKey = normalizeAddressKey(h.city, h.district, h.addressRaw);
+    h.ownerMailAddress = document.getElementById('eh-mail').value.trim();
+    h.buildingType = document.getElementById('eh-type').value;
+    h.parkingType = document.getElementById('eh-park').value;
+    h.zoning = document.getElementById('eh-zoning').value.trim();
+    h.pingMain = Number(document.getElementById('eh-pmain').value) || 0;
+    h.pingTotal = Number(document.getElementById('eh-ptotal').value) || 0;
+    h.acquiredNote = document.getElementById('eh-acq').value.trim();
+    h.updatedAt = nowIso();
+    persist(`已更新房屋主檔「${getHouseDisplayTitle(h)}」`);
+    render();
+    if (typeof opts.onReturn === 'function') opts.onReturn();
+    else closeModal();
+  };
+}
+
+function openHousesManagerModal(initialState = {}) {
+  let query = String(initialState.query || '');
+  let onlyOrphan = Boolean(initialState.onlyOrphan);
+
+  const getHouseLinkStats = (hid) => {
+    const devCount = db.devCases.filter((d) => d.houseId === hid).length;
+    const listCount = db.listings.filter((l) => l.houseId === hid).length;
+    return { devCount, listCount, isOrphan: devCount === 0 && listCount === 0 };
+  };
+
+  const renderManager = () => {
+    const orphanTotal = db.houses.filter((h) => getHouseLinkStats(h.id).isOrphan).length;
+    openModal(`
+      <div class="space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <h3 class="font-bold text-base">🏠 管理房屋主檔（含未掛單歷史紀錄）</h3>
+            <div class="text-xs text-[var(--muted-foreground)]">共 ${db.houses.length} 筆房屋主檔・其中未掛單孤兒房屋 <b>${orphanTotal}</b> 筆</div>
+          </div>
+          <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+        </div>
+        <input id="hm-search" type="search" value="${esc(query)}" placeholder="關鍵字  空白分隔..." />
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <label class="inline-flex items-center gap-1.5 cursor-pointer select-none font-semibold text-[var(--foreground)]">
+            <input id="hm-only-orphan" type="checkbox" ${onlyOrphan ? 'checked' : ''} class="accent-[var(--primary)]" />
+            <span>僅顯示未掛單之歷史／孤兒房屋（${orphanTotal}）</span>
+          </label>
+          <span id="hm-match-count" class="text-[var(--muted-foreground)] tabular-nums"></span>
+        </div>
+        <div id="hm-list" class="space-y-1.5 max-h-[55vh] overflow-y-auto pr-1 text-xs"></div>
+      </div>
+    `);
+
+    document.getElementById('m-close').onclick = closeModal;
+    const searchEl = document.getElementById('hm-search');
+    const onlyOrphanEl = document.getElementById('hm-only-orphan');
+    const listEl = document.getElementById('hm-list');
+    const countEl = document.getElementById('hm-match-count');
+
+    const renderList = () => {
+      const filtered = db.houses.filter((h) => {
+        const st = getHouseLinkStats(h.id);
+        if (onlyOrphan && !st.isOrphan) return false;
+        const fullAddr = `${h.city || ''}${h.district || ''}${h.addressRaw || ''}`;
+        return matchMultiKeywords([h.title, h.city, h.district, h.addressRaw, fullAddr, h.buildingRegNo], query);
+      });
+      countEl.textContent = `顯示 ${filtered.length} 筆`;
+      if (!filtered.length) {
+        listEl.innerHTML = `<div class="p-5 text-center rounded-xl bg-[var(--background)] border border-[var(--card-border)] text-[var(--muted-foreground)]">${onlyOrphan ? '目前沒有符合條件的未掛單／孤兒房屋。' : '查無符合條件的房屋主檔。'}</div>`;
+        return;
+      }
+      listEl.innerHTML = filtered.map((h) => {
+        const st = getHouseLinkStats(h.id);
+        const tag = getHouseAssetTag(h);
+        return `
+          <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)]">
+            <div class="min-w-0 flex-1 space-y-0.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-bold text-[var(--foreground)] truncate">${esc(getHouseDisplayTitle(h))}</span>
+                ${st.isOrphan
+                  ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold tint-warning shrink-0">未掛單／孤兒房屋</span>`
+                  : `${st.listCount ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold tint-primary shrink-0">庫存 ${st.listCount}</span>` : ''}${st.devCount ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold tint-muted shrink-0">開發 ${st.devCount}</span>` : ''}`}
+              </div>
+              <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(tag.code)}${h.buildingRegNo ? ` · 建號 ${esc(h.buildingRegNo)}` : ''}</div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" data-hm-edit="${h.id}" class="px-2.5 py-1 rounded-lg text-xs font-semibold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] whitespace-nowrap">編輯</button>
+              <button type="button" data-hm-del="${h.id}" class="px-2.5 py-1 rounded-lg text-xs font-semibold btn-danger-outline whitespace-nowrap">刪除</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      listEl.querySelectorAll('[data-hm-edit]').forEach((b) => {
+        b.onclick = () => openHouseMasterModal(b.dataset.hmEdit, { onReturn: () => openHousesManagerModal({ query, onlyOrphan }) });
+      });
+      listEl.querySelectorAll('[data-hm-del]').forEach((b) => {
+        b.onclick = () => openDeleteEntityModal('house', b.dataset.hmDel, { onAfterDelete: () => openHousesManagerModal({ query, onlyOrphan }) });
+      });
+    };
+
+    renderList();
+    let isComp = false;
+    searchEl.addEventListener('compositionstart', () => { isComp = true; });
+    searchEl.addEventListener('compositionend', () => { isComp = false; query = searchEl.value; renderList(); });
+    searchEl.oninput = (e) => { if (!isComp && !e?.isComposing) { query = searchEl.value; renderList(); } };
+    onlyOrphanEl.onchange = () => { onlyOrphan = onlyOrphanEl.checked; renderList(); };
+  };
+
+  renderManager();
+}
+
+function openNewContactModal() {
+  const draftPhones = [{ label: '手機', raw: '' }];
+  const preCheckedRoles = (ui.tab === 'rel' && SELF_SELECT_ROLES.includes(ui.relFilter)) ? [ui.relFilter] : [];
+  openModal(`
+    <form id="f-newc" class="space-y-3">
+      <div class="flex items-center justify-between"><h3 class="font-bold text-base">新增關係人 Contact（分級防重）</h3><button type="button" id="m-close">✕</button></div>
+      <div class="grid grid-cols-2 gap-2.5">
+        <label class="text-xs space-y-1 block"><span>姓名／稱呼</span><input id="nc-name" type="text" required /></label>
+        <label class="text-xs space-y-1 block"><span>LINE ID</span><input id="nc-line" type="text" /></label>
+        <label class="text-xs space-y-1 block"><span>維繫層級</span><select id="nc-tier">${CARE_TIERS.map((t) => `<option>${t}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block"><span>偏好管道</span><select id="nc-ch">${PREFERRED_CHANNELS.map((t) => `<option>${t}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block col-span-2"><span>通訊地址</span><input id="nc-addr" type="text" /></label>
+      </div>
+      <div class="space-y-1.5">
+        <span class="text-xs font-bold block">🏷 自選身份（選填；屋主／買方／同業配案／社區窗口依關聯自動發亮）</span>
+        <div class="flex flex-wrap gap-1.5">
+          ${SELF_SELECT_ROLES.map((role) => `
+            <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--background)] text-xs cursor-pointer select-none">
+              <input type="checkbox" name="nc-role" value="${esc(role)}" class="accent-[var(--primary)]" ${preCheckedRoles.includes(role) ? 'checked' : ''} />
+              <span>${esc(role)}</span>
+            </label>
+          `).join('')}
+        </div>
+      </div>
+      <div class="space-y-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-bold whitespace-nowrap">📞 聯絡電話</span>
+          <button type="button" id="nc-add-phone" class="px-2.5 py-1 rounded-lg text-xs font-semibold tint-primary shrink-0 whitespace-nowrap">＋ 再加一支</button>
+        </div>
+        <div id="nc-phones-wrap" class="space-y-1.5"></div>
+      </div>
+      <div id="nc-dup-warn" class="hidden p-2.5 rounded-lg tint-warning text-xs space-y-1"></div>
+      <button type="submit" class="w-full py-2.5 text-sm font-bold btn-primary">確認建立 Contact</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  const checkDup = () => {
+    const nm = document.getElementById('nc-name').value;
+    const ln = document.getElementById('nc-line').value;
+    const ad = document.getElementById('nc-addr').value;
+    const seenIds = new Set();
+    const allHits = [];
+    const phonesToCheck = draftPhones.map((p) => p.raw).filter(Boolean);
+    (phonesToCheck.length ? phonesToCheck : ['']).forEach((ph) => {
+      findDuplicateContacts(nm, ph, ln, ad).forEach((h) => {
+        if (!seenIds.has(h.contact.id)) { seenIds.add(h.contact.id); allHits.push(h); }
+      });
+    });
+    const box = document.getElementById('nc-dup-warn');
+    if (allHits.length) {
+      box.classList.remove('hidden');
+      box.innerHTML = `<div class="font-bold">⚠ 偵測到疑似重複人脈（請人工確認）：</div>` + allHits.map((x) => `<div>• ${esc(x.contact.name)} — ${x.reason}</div>`).join('');
+    } else box.classList.add('hidden');
+  };
+  const renderDraftPhones = () => {
+    const wrap = document.getElementById('nc-phones-wrap');
+    wrap.innerHTML = draftPhones.map((p, i) => `
+      <div class="flex items-center gap-1.5">
+        <select data-dp-lbl="${i}" class="w-28 shrink-0">${PHONE_LABELS.map((lb) => `<option value="${lb}" ${p.label === lb ? 'selected' : ''}>${lb}</option>`).join('')}</select>
+        <input data-dp-raw="${i}" type="tel" value="${esc(p.raw)}" placeholder="例：0912-345-678" class="flex-1 min-w-0" />
+        ${draftPhones.length > 1 ? `<button type="button" data-dp-rm="${i}" class="px-2 py-1.5 text-xs btn-danger-outline shrink-0">✕</button>` : ''}
+      </div>
+    `).join('');
+    wrap.querySelectorAll('[data-dp-lbl]').forEach((el) => { el.onchange = () => { draftPhones[Number(el.dataset.dpLbl)].label = el.value; }; });
+    wrap.querySelectorAll('[data-dp-raw]').forEach((el) => { el.oninput = () => { draftPhones[Number(el.dataset.dpRaw)].raw = el.value; checkDup(); }; });
+    wrap.querySelectorAll('[data-dp-rm]').forEach((el) => { el.onclick = () => { draftPhones.splice(Number(el.dataset.dpRm), 1); renderDraftPhones(); checkDup(); }; });
+  };
+  renderDraftPhones();
+  document.getElementById('nc-add-phone').onclick = () => { draftPhones.push({ label: '公司', raw: '' }); renderDraftPhones(); };
+  ['nc-name', 'nc-line', 'nc-addr'].forEach((id) => { document.getElementById(id).oninput = checkDup; });
+  document.getElementById('f-newc').onsubmit = (e) => {
+    e.preventDefault();
+    const phones = draftPhones
+      .map((p) => ({ label: p.label || '手機', raw: p.raw.trim(), phoneKey: normalizePhone(p.raw) }))
+      .filter((p) => p.raw);
+    const manualRoles = [...document.querySelectorAll('input[name="nc-role"]:checked')].map((el) => el.value);
+    const id = genId('C');
+    db.contacts.unshift({ id, name: document.getElementById('nc-name').value.trim(), alias: '', phones, lineId: document.getElementById('nc-line').value.trim(), lineStatus: '不明', email: '', mailAddress: document.getElementById('nc-addr').value.trim(), manualRoles, companyTitle: '', contactPermission: '正常聯絡', preferredChannel: document.getElementById('nc-ch').value, contactWindowNote: '', referredByContactId: '', referralNote: '', relatedContacts: [], careTier: document.getElementById('nc-tier').value, careCycleDays: 90, specialDates: [], note: '', createdAt: nowIso(), updatedAt: nowIso(), archivedAt: null });
+    ui.selectedContactId = id; ui.mobileDetailOpen = true;
+    closeModal(); persist('已建立關係人'); render();
+  };
+}
+
+function openCommLinkHouseModal(commId) {
+  const comm = getComm(commId);
+  if (!comm) return;
+  const selected = new Set();
+  openModal(`
+    <div class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="font-bold text-base truncate">🏠 關聯房屋至「${esc(comm.title)}」</h3>
+        <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+      </div>
+      <input id="clh-search" type="search" placeholder="搜尋案名、縣市／行政區、門牌地址、建號..." />
+      <div id="clh-list" class="space-y-1.5 max-h-72 overflow-y-auto pr-1 text-xs"></div>
+      <div class="flex justify-between items-center gap-2 pt-1">
+        <span id="clh-count" class="text-xs text-[var(--muted-foreground)]">已選取 0 筆房屋</span>
+        <button type="button" id="clh-save" class="px-4 py-2 rounded-xl text-xs font-bold btn-primary">確認關聯</button>
+      </div>
+    </div>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  const searchEl = document.getElementById('clh-search');
+  const listEl = document.getElementById('clh-list');
+  const countEl = document.getElementById('clh-count');
+
+  const suggestedMap = new Map(
+    findSuggestedHousesForCommunity(comm).map((x) => [x.house.id, x])
+  );
+
+  const renderList = () => {
+    const candidates = db.houses
+      .filter((h) => h.communityId !== comm.id)
+      .filter((h) => matchMultiKeywords([
+        h.title, h.city, h.district, h.addressRaw, h.buildingRegNo,
+        `${h.city || ''}${h.district || ''}${h.addressRaw || ''}`,
+      ], searchEl.value))
+      .sort((a, b) => {
+        const sa = suggestedMap.get(a.id)?.similarity || 0;
+        const sb = suggestedMap.get(b.id)?.similarity || 0;
+        if (sa !== sb) return sb - sa;
+        return (a.communityId ? 1 : 0) - (b.communityId ? 1 : 0);
+      });
+
+    if (!candidates.length) {
+      listEl.innerHTML = `<div class="p-4 text-center text-[var(--muted-foreground)] bg-[var(--background)] rounded-xl">找不到可關聯的房屋（所有符合條件的房屋皆已在本社區）。</div>`;
+    } else {
+      listEl.innerHTML = candidates.map((h) => {
+        const tag = getHouseAssetTag(h);
+        const curComm = h.communityId ? getComm(h.communityId) : null;
+        const checked = selected.has(h.id);
+        const sug = suggestedMap.get(h.id);
+        return `
+          <label class="flex items-start gap-2 p-2.5 rounded-xl border cursor-pointer ${checked ? 'border-[var(--primary)] bg-[var(--primary-light)]/60' : sug ? 'border-primary-soft tint-success/60 hover:border-[var(--primary)]' : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'}">
+            <input type="checkbox" data-clh-id="${h.id}" class="mt-0.5 accent-[var(--primary)]" ${checked ? 'checked' : ''} />
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-bold text-[var(--foreground)] truncate">${esc(h.title || tag.code)}</span>
+                ${sug ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold tint-success shrink-0">✨ 疑似同社區（同名＋相似度 ${Math.round(sug.similarity * 100)}%）</span>` : ''}
+              </div>
+              <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(tag.code)}${curComm ? ` · 目前屬「${esc(curComm.title)}」` : ' · 尚未歸屬社區'}</div>
+            </div>
+          </label>
+        `;
+      }).join('');
+      listEl.querySelectorAll('[data-clh-id]').forEach((cb) => {
+        cb.onchange = () => {
+          if (cb.checked) selected.add(cb.dataset.clhId);
+          else selected.delete(cb.dataset.clhId);
+          countEl.textContent = `已選取 ${selected.size} 筆房屋`;
+          renderList();
+        };
+      });
+    }
+    countEl.textContent = `已選取 ${selected.size} 筆房屋`;
+  };
+  renderList();
+  let isComp = false;
+  searchEl.addEventListener('compositionstart', () => { isComp = true; });
+  searchEl.addEventListener('compositionend', () => { isComp = false; renderList(); });
+  searchEl.oninput = (e) => { if (!isComp && !e?.isComposing) renderList(); };
+
+  document.getElementById('clh-save').onclick = () => {
+    if (selected.size === 0) { showToast('請先勾選至少一筆房屋'); return; }
+    let cnt = 0;
+    selected.forEach((hid) => {
+      const h = getHouse(hid);
+      if (h) {
+        h.communityId = comm.id;
+        h.updatedAt = nowIso();
+        cnt++;
+      }
+    });
+    comm.updatedAt = nowIso();
+    closeModal();
+    persist(`已將 ${cnt} 筆房屋關聯至「${comm.title}」`);
+    render();
+  };
+}
+
+function openCommLinkContactModal(commId) {
+  const comm = getComm(commId);
+  if (!comm) return;
+  if (!Array.isArray(comm.contactIds)) comm.contactIds = [];
+  const existing = new Set(comm.contactIds);
+  const selected = new Set();
+  let showAll = false;
+  openModal(`
+    <div class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="font-bold text-base truncate">👤 關聯社區窗口至「${esc(comm.title)}」</h3>
+        <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+      </div>
+      <div class="flex items-center justify-between gap-2 text-xs">
+        <span class="text-[var(--primary)] font-semibold">預設篩選：社區窗口</span>
+        <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-[var(--muted-foreground)] shrink-0">
+          <input id="clc-show-all" type="checkbox" class="accent-[var(--primary)]" />
+          <span>顯示全部人脈</span>
+        </label>
+      </div>
+      <input id="clc-search" type="search" placeholder="關鍵字  空白分隔..." />
+      <div id="clc-list" class="space-y-1.5 max-h-72 overflow-y-auto pr-1 text-xs"></div>
+      <div class="flex justify-between items-center gap-2 pt-1">
+        <span id="clc-count" class="text-xs text-[var(--muted-foreground)]">已選取 0 位窗口</span>
+        <button type="button" id="clc-save" class="px-4 py-2 rounded-xl text-xs font-bold btn-primary">確認關聯</button>
+      </div>
+    </div>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  const searchEl = document.getElementById('clc-search');
+  const showAllEl = document.getElementById('clc-show-all');
+  const listEl = document.getElementById('clc-list');
+  const countEl = document.getElementById('clc-count');
+
+  const renderList = () => {
+    const availableAll = db.contacts.filter((c) => !existing.has(c.id));
+    const rolePool = showAll
+      ? availableAll
+      : availableAll.filter((c) => (c.manualRoles || []).includes('社區窗口') || getDerivedRoles(c.id).includes('社區窗口'));
+    const candidates = rolePool.filter((c) => {
+      const allRoles = [...new Set([...(c.manualRoles || []), ...getDerivedRoles(c.id)])];
+      return matchMultiKeywords([c.name, c.alias, c.lineId, ...(c.phones || []).map((p) => p.raw), ...allRoles], searchEl.value);
+    });
+
+    if (!candidates.length) {
+      const hint = !showAll && availableAll.length > 0
+        ? `目前沒有標記「社區窗口」的人脈（可勾選右上「顯示全部人脈」從全部 ${availableAll.length} 位聯絡人挑選）。`
+        : '找不到可加入的關係人（可先至「4. 關係」新增管理員或總幹事）。';
+      listEl.innerHTML = `<div class="p-4 text-center text-[var(--muted-foreground)] bg-[var(--background)] rounded-xl">${esc(hint)}</div>`;
+    } else {
+      listEl.innerHTML = candidates.map((c) => {
+        const firstPhone = (c.phones || []).find((p) => p.raw)?.raw || '';
+        const checked = selected.has(c.id);
+        const allRoles = [...new Set([...(c.manualRoles || []), ...getDerivedRoles(c.id)])];
+        return `
+          <label class="flex items-start gap-2 p-2.5 rounded-xl border cursor-pointer ${checked ? 'border-[var(--primary)] bg-[var(--primary-light)]/60' : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'}">
+            <input type="checkbox" data-clc-id="${c.id}" class="mt-0.5 accent-[var(--primary)]" ${checked ? 'checked' : ''} />
+            <div class="min-w-0 flex-1">
+              <div class="font-bold text-[var(--foreground)] truncate">${esc(c.name)}${c.alias ? `（${esc(c.alias)}）` : ''}</div>
+              <div class="text-[11px] text-[var(--muted-foreground)] truncate">${[firstPhone ? `📞 ${firstPhone}` : '', c.lineId ? `LINE: ${c.lineId}` : '', allRoles.join('、')].filter(Boolean).join(' · ') || '尚無電話／LINE'}</div>
+            </div>
+          </label>
+        `;
+      }).join('');
+      listEl.querySelectorAll('[data-clc-id]').forEach((cb) => {
+        cb.onchange = () => {
+          if (cb.checked) selected.add(cb.dataset.clcId);
+          else selected.delete(cb.dataset.clcId);
+          countEl.textContent = `已選取 ${selected.size} 位窗口`;
+          renderList();
+        };
+      });
+    }
+    countEl.textContent = `已選取 ${selected.size} 位窗口`;
+  };
+  renderList();
+  let isComp = false;
+  searchEl.addEventListener('compositionstart', () => { isComp = true; });
+  searchEl.addEventListener('compositionend', () => { isComp = false; renderList(); });
+  searchEl.oninput = (e) => { if (!isComp && !e?.isComposing) renderList(); };
+  showAllEl.onchange = () => { showAll = showAllEl.checked; renderList(); };
+
+  document.getElementById('clc-save').onclick = () => {
+    if (selected.size === 0) { showToast('請先勾選至少一位關係人'); return; }
+    selected.forEach((cid) => {
+      if (!comm.contactIds.includes(cid)) comm.contactIds.push(cid);
+    });
+    comm.updatedAt = nowIso();
+    closeModal();
+    persist(`已將 ${selected.size} 位窗口關聯至「${comm.title}」`);
+    render();
+  };
+}
+
+function openAddOwnerModal(houseId) {
+  const h = getHouse(houseId);
+  if (!h) return;
+  if (!db.contacts.length) { showToast('尚無關係人，請先新增聯絡人'); openNewContactModal(); return; }
+  if (!Array.isArray(h.owners)) h.owners = [];
+  const existingOwnerIds = h.owners.map((o) => o.contactId);
+
+  openModal(`
+    <form id="f-add-own" class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="font-bold text-base truncate">關聯共有屋主至「${esc(h.title)}」</h3>
+        <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+      </div>
+      <div class="space-y-1">
+        <span class="text-xs font-semibold text-[var(--foreground)] block">選擇屋主 Contact</span>
+        <div id="ao-contact-picker"></div>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5">
+        <label class="text-xs space-y-1 block"><span>持分比例</span><input id="ao-ratio" type="text" value="1/1" /></label>
+        <label class="text-xs space-y-1 block"><span>聯絡狀態</span><select id="ao-st">${OWNER_CONTACT_STATUSES.map((s) => `<option>${s}</option>`).join('')}</select></label>
+      </div>
+      <label class="inline-flex items-center gap-2 text-xs cursor-pointer"><input id="ao-pri" type="checkbox" class="accent-[var(--primary)]" ${h.owners.length === 0 ? 'checked' : ''} /><span>設為主要聯絡人</span></label>
+      <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold btn-primary">確認關聯屋主</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  const picker = mountSearchablePicker({
+    containerId: 'ao-contact-picker',
+    hiddenInputId: 'ao-cid',
+    items: buildContactPickerItems(existingOwnerIds),
+    placeholder: '搜尋屋主姓名、電話、LINE（空白分隔）...',
+    emptyText: '目前沒有標記「屋主」的可選聯絡人',
+    filterRoles: ['屋主'],
+    filterRoleLabel: '預設篩選：屋主',
+  });
+  document.getElementById('f-add-own').onsubmit = (e) => {
+    e.preventDefault();
+    const cid = picker.getValue();
+    if (!cid) { showToast('請先點選一位屋主 Contact'); return; }
+    h.owners.push({
+      contactId: cid,
+      shareRatio: document.getElementById('ao-ratio').value.trim() || '1/1',
+      isPrimary: document.getElementById('ao-pri').checked,
+      contactStatus: document.getElementById('ao-st').value,
+      note: '',
+    });
+    h.updatedAt = nowIso();
+    closeModal();
+    persist('已關聯屋主持分');
+    render();
+  };
+}
+
+function openAddHouseRelatedModal(houseId) {
+  const h = getHouse(houseId);
+  if (!h) return;
+  if (!db.contacts.length) { showToast('尚無關係人，請先新增聯絡人'); openNewContactModal(); return; }
+  if (!Array.isArray(h.relatedContacts)) h.relatedContacts = [];
+
+  openModal(`
+    <form id="f-add-hrel" class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="font-bold text-base truncate">🤝 關聯其他相關人至「${esc(h.title)}」</h3>
+        <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+      </div>
+      <div class="text-xs text-[var(--muted-foreground)]">
+        用於記錄中間人、同業仲介、介紹人或代理人，不會與產權屋主 <code>owners[]</code> 混淆。
+      </div>
+      <div class="space-y-1">
+        <span class="text-xs font-semibold text-[var(--foreground)] block">選擇相關人 Contact</span>
+        <div id="ahr-contact-picker"></div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <label class="text-xs space-y-1 block">
+          <span>關係角色</span>
+          <select id="ahr-role">${HOUSE_RELATED_ROLES.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select>
+        </label>
+        <label class="text-xs space-y-1 block">
+          <span>簡短備註（選填）</span>
+          <input id="ahr-note" type="text" placeholder="例：友店學長、屋主表哥牽線" />
+        </label>
+      </div>
+      <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold btn-primary">確認關聯相關人</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  const picker = mountSearchablePicker({
+    containerId: 'ahr-contact-picker',
+    hiddenInputId: 'ahr-cid',
+    items: buildContactPickerItems(),
+    placeholder: '搜尋姓名、電話、LINE、身份（空白分隔）...',
+    emptyText: '目前沒有標記同業配案／介紹人／專業夥伴的人脈',
+    filterRoles: ['同業配案', '介紹人／親友', '專業夥伴'],
+    filterRoleLabel: '預設篩選：同業配案／介紹人／專業夥伴',
+  });
+  document.getElementById('f-add-hrel').onsubmit = (e) => {
+    e.preventDefault();
+    const cid = picker.getValue();
+    if (!cid) { showToast('請先點選一位相關人 Contact'); return; }
+    h.relatedContacts.push({
+      contactId: cid,
+      role: document.getElementById('ahr-role').value,
+      note: document.getElementById('ahr-note').value.trim(),
+    });
+    h.updatedAt = nowIso();
+    closeModal();
+    persist('已關聯房屋其他相關人');
+    render();
+  };
+}
+
+function openCommLinkCommModal(commId) {
+  const comm = getComm(commId);
+  if (!comm) return;
+  if (!Array.isArray(comm.relatedCommunityIds)) comm.relatedCommunityIds = [];
+  const existing = new Set([comm.id, ...comm.relatedCommunityIds]);
+  const selected = new Set();
+
+  openModal(`
+    <div class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="font-bold text-base truncate">🔗 關聯社區／單位至「${esc(comm.title)}」</h3>
+        <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+      </div>
+      <div class="text-xs text-[var(--muted-foreground)]">將建立雙向關聯（例如：A 里 ⇄ A 單位），兩邊都會同步顯示彼此。</div>
+      <input id="clm-search" type="search" placeholder="搜尋社區、鄰里、商圈單位、區域..." />
+      <div id="clm-list" class="space-y-1.5 max-h-72 overflow-y-auto pr-1 text-xs"></div>
+      <div class="flex justify-between items-center gap-2 pt-1">
+        <span id="clm-count" class="text-xs text-[var(--muted-foreground)]">已選取 0 筆</span>
+        <button type="button" id="clm-save" class="px-4 py-2 rounded-xl text-xs font-bold btn-primary">確認雙向關聯</button>
+      </div>
+    </div>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  const searchEl = document.getElementById('clm-search');
+  const listEl = document.getElementById('clm-list');
+  const countEl = document.getElementById('clm-count');
+
+  const renderList = () => {
+    const candidates = db.communities
+      .filter((c) => !existing.has(c.id))
+      .filter((c) => matchMultiKeywords([c.title, c.entityType, c.district, c.addressRange, c.status], searchEl.value));
+    if (!candidates.length) {
+      listEl.innerHTML = `<div class="p-4 text-center text-[var(--muted-foreground)] bg-[var(--background)] rounded-xl">找不到可關聯的社區或單位。</div>`;
+    } else {
+      listEl.innerHTML = candidates.slice(0, 60).map((c) => {
+        const checked = selected.has(c.id);
+        return `
+          <label class="flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${checked ? 'border-[var(--primary)] bg-[var(--primary-light)]/50' : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'}">
+            <input type="checkbox" data-clm-id="${c.id}" class="mt-0.5 accent-[var(--primary)]" ${checked ? 'checked' : ''} />
+            <div class="min-w-0 flex-1">
+              <div class="font-bold truncate">${esc(c.title)} <span class="px-1.5 py-0.5 rounded tint-primary text-[10px] font-semibold">${esc(c.entityType || '社區大樓')}</span></div>
+              <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(c.district || '')}${c.addressRange ? ` · ${esc(c.addressRange)}` : ''} · ${esc(c.status)}</div>
+            </div>
+          </label>
+        `;
+      }).join('');
+      listEl.querySelectorAll('[data-clm-id]').forEach((cb) => {
+        cb.onchange = () => {
+          if (cb.checked) selected.add(cb.dataset.clmId);
+          else selected.delete(cb.dataset.clmId);
+          countEl.textContent = `已選取 ${selected.size} 筆`;
+        };
+      });
+    }
+    countEl.textContent = `已選取 ${selected.size} 筆`;
+  };
+
+  let composing = false;
+  searchEl.addEventListener('compositionstart', () => { composing = true; });
+  searchEl.addEventListener('compositionend', () => { composing = false; renderList(); });
+  searchEl.addEventListener('input', () => { if (!composing) renderList(); });
+
+  document.getElementById('clm-save').onclick = () => {
+    if (!selected.size) { showToast('請先勾選要關聯的社區或單位'); return; }
+    const now = nowIso();
+    selected.forEach((tid) => {
+      const target = getComm(tid);
+      if (!target) return;
+      if (!comm.relatedCommunityIds.includes(tid)) comm.relatedCommunityIds.push(tid);
+      if (!Array.isArray(target.relatedCommunityIds)) target.relatedCommunityIds = [];
+      if (!target.relatedCommunityIds.includes(comm.id)) target.relatedCommunityIds.push(comm.id);
+      target.updatedAt = now;
+    });
+    comm.updatedAt = now;
+    closeModal();
+    persist(`已雙向關聯 ${selected.size} 個社區／單位`);
+    render();
+  };
+  renderList();
+}
+
+function openContactLinkHouseModal(contactId) {
+  const c = getContact(contactId);
+  if (!c) return;
+  if (!db.houses.length) { showToast('尚無房屋主檔，請先建立房屋'); openNewHouseModal(); return; }
+  const alreadyOwned = db.houses.filter((h) => (h.owners || []).some((o) => o.contactId === c.id)).map((h) => h.id);
+
+  openModal(`
+    <form id="f-cl-house" class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="font-bold text-base truncate">🏠 為「${esc(c.name)}」關聯名下房屋</h3>
+        <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+      </div>
+      <div class="space-y-1">
+        <span class="text-xs font-semibold text-[var(--foreground)] block">搜尋並選擇房屋主檔</span>
+        <div id="clh-owner-picker"></div>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5">
+        <label class="text-xs space-y-1 block"><span>持分比例</span><input id="clho-ratio" type="text" value="1/1" /></label>
+        <label class="text-xs space-y-1 block"><span>聯絡狀態</span><select id="clho-st">${OWNER_CONTACT_STATUSES.map((s) => `<option>${s}</option>`).join('')}</select></label>
+      </div>
+      <label class="inline-flex items-center gap-2 text-xs cursor-pointer"><input id="clho-pri" type="checkbox" class="accent-[var(--primary)]" checked /><span>設為該屋主要聯絡人</span></label>
+      <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold btn-primary">確認加入名下房屋</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  const picker = mountSearchablePicker({
+    containerId: 'clh-owner-picker',
+    hiddenInputId: 'clho-hid',
+    items: buildHousePickerItems(alreadyOwned),
+    placeholder: '關鍵字  空白分隔...',
+    emptyText: '找不到可關聯的房屋（符合條件的房屋可能皆已在名下）',
+  });
+  document.getElementById('f-cl-house').onsubmit = (e) => {
+    e.preventDefault();
+    const hid = picker.getValue();
+    if (!hid) { showToast('請先點選一筆房屋主檔'); return; }
+    const h = getHouse(hid);
+    if (!h) return;
+    if (!Array.isArray(h.owners)) h.owners = [];
+    if (!h.owners.some((o) => o.contactId === c.id)) {
+      h.owners.push({
+        contactId: c.id,
+        shareRatio: document.getElementById('clho-ratio').value.trim() || '1/1',
+        isPrimary: document.getElementById('clho-pri').checked,
+        contactStatus: document.getElementById('clho-st').value,
+        note: '',
+      });
+      h.updatedAt = nowIso();
+    }
+    closeModal();
+    persist(`已將「${h.title || getHouseAssetTag(h).code}」加入「${c.name}」名下房屋`);
+    render();
+  };
+}
+
+const CONTACT_RELATION_TYPES = ['配偶', '父母／子女', '兄弟姊妹', '法定／授權代理人', '共有人／合夥人', '介紹人／親友', '同業夥伴', '其他'];
+
+function openContactLinkRelatedModal(contactId) {
+  const c = getContact(contactId);
+  if (!c) return;
+  if (db.contacts.length < 2) {
+    showToast('需有至少兩位關係人才能建立人脈關聯，請先新增另一位聯絡人');
+    return;
+  }
+  if (!Array.isArray(c.relatedContacts)) c.relatedContacts = [];
+  openModal(`
+    <form id="f-cl-rel" class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="font-bold text-base truncate">👥 為「${esc(c.name)}」新增相關人脈</h3>
+        <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+      </div>
+      <div class="space-y-1">
+        <span class="text-xs font-semibold text-[var(--foreground)] block">搜尋並選擇另一位聯絡人（必填）</span>
+        <div id="clr-target-picker"></div>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5">
+        <label class="text-xs space-y-1 block">
+          <span>關係類型</span>
+          <select id="clr-type">${CONTACT_RELATION_TYPES.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}</select>
+        </label>
+        <label class="text-xs space-y-1 block">
+          <span>關係方向</span>
+          <select id="clr-dir">
+            <option value="互為">互為（對等）</option>
+            <option value="對方代理本人">對方代理本人</option>
+            <option value="本人代理對方">本人代理對方</option>
+            <option value="單向關聯">單向關聯</option>
+          </select>
+        </label>
+      </div>
+      <label class="inline-flex items-center gap-2 text-xs cursor-pointer select-none">
+        <input id="clr-poa" type="checkbox" class="accent-[var(--primary)]" />
+        <span>✓ 具有代理權（需確認書面授權，不可僅依親屬關係推定）</span>
+      </label>
+      <label class="text-xs space-y-1 block">
+        <span>授權文件／關係備註（選填）</span>
+        <input id="clr-note" type="text" placeholder="例：已確認授權書、實際看屋決策人..." />
+      </label>
+      <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold btn-primary">確認關聯人脈</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  const picker = mountSearchablePicker({
+    containerId: 'clr-target-picker',
+    hiddenInputId: 'clr-tid',
+    items: buildContactPickerItems([c.id]),
+    placeholder: '搜尋姓名、電話、LINE、身份（空白分隔）...',
+    emptyText: '找不到可關聯的其他人脈',
+  });
+  document.getElementById('f-cl-rel').onsubmit = (e) => {
+    e.preventDefault();
+    const tid = picker.getValue();
+    if (!tid) { showToast('請先點選一位聯絡人'); return; }
+    c.relatedContacts.push({
+      targetContactId: tid,
+      relationType: document.getElementById('clr-type').value,
+      direction: document.getElementById('clr-dir').value,
+      hasPOA: document.getElementById('clr-poa').checked,
+      authDocNote: document.getElementById('clr-note').value.trim(),
+    });
+    c.updatedAt = nowIso();
+    closeModal();
+    persist(`已為「${c.name}」關聯相關人脈「${getContact(tid)?.name || tid}」`);
+    render();
+  };
+}
+
+function openContactLinkCommModal(contactId) {
+  const c = getContact(contactId);
+  if (!c) return;
+  if (!db.communities.length) { showToast('尚無社區資料，請先於「3. 開發 → 經營」建立社區'); return; }
+  const alreadyLinked = new Set(db.communities.filter((cm) => (cm.contactIds || []).includes(c.id)).map((cm) => cm.id));
+  const commItems = db.communities
+    .filter((cm) => !alreadyLinked.has(cm.id))
+    .map((cm) => ({
+      id: cm.id,
+      title: cm.title || cm.id,
+      sub: `${cm.district || ''}${cm.addressRange ? ` · ${cm.addressRange}` : ''} · ${cm.status || '一般社區'}`,
+      searchFields: [cm.title, cm.district, cm.addressRange, cm.status, cm.note, ...(cm.aliases || [])],
+    }));
+
+  openModal(`
+    <form id="f-cl-comm" class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="font-bold text-base truncate">🏢 為「${esc(c.name)}」關聯社區</h3>
+        <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+      </div>
+      <div class="text-xs text-[var(--muted-foreground)]">將此人加入社區窗口（管理員／總幹事／主委／熟悉住戶），系統將雙向同步顯示於「3. 開發 → 經營」與本頁。</div>
+      <div class="space-y-1">
+        <span class="text-xs font-semibold text-[var(--foreground)] block">搜尋並選擇社區（支援多關鍵字）</span>
+        <div id="clc-comm-picker"></div>
+      </div>
+      <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold btn-primary">確認關聯社區</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  const picker = mountSearchablePicker({
+    containerId: 'clc-comm-picker',
+    hiddenInputId: 'clc-mid',
+    items: commItems,
+    placeholder: '關鍵字  空白分隔...',
+    emptyText: '找不到可關聯的社區（可能皆已關聯）',
+  });
+  document.getElementById('f-cl-comm').onsubmit = (e) => {
+    e.preventDefault();
+    const mid = picker.getValue();
+    if (!mid) { showToast('請先點選一個社區'); return; }
+    const cm = getComm(mid);
+    if (!cm) return;
+    if (!Array.isArray(cm.contactIds)) cm.contactIds = [];
+    if (!cm.contactIds.includes(c.id)) {
+      cm.contactIds.push(c.id);
+      cm.updatedAt = nowIso();
+    }
+    closeModal();
+    persist(`已將「${c.name}」關聯至社區「${cm.title}」`);
+    render();
+  };
+}
+
+function openNewDemandModal(preselectContactId = '') {
+  if (!db.contacts.length) {
+    showToast('尚無關係人，請先新增買方聯絡人');
+    openNewContactModal();
+    return;
+  }
+  openModal(`
+    <form id="f-new-demand" class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="font-bold text-base">＋ 新增購屋需求</h3>
+        <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+      </div>
+      <div class="space-y-1">
+        <span class="text-xs font-semibold text-[var(--foreground)] block">選擇買方 Contact（必填）</span>
+        <div id="ndm-buyer-picker"></div>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5">
+        <label class="text-xs space-y-1 block">
+          <span>客源類型</span>
+          <select id="ndm-source">${DEMAND_SOURCES.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}</select>
+        </label>
+        <label class="text-xs space-y-1 block">
+          <span>預算上限（萬）</span>
+          <input id="ndm-budget" type="number" step="any" value="2800" />
+        </label>
+        <label class="text-xs space-y-1 block">
+          <span>目標行政區（空白／逗號分隔）</span>
+          <input id="ndm-districts" type="text" value="中山區" placeholder="例：中山區 松山區" />
+        </label>
+        <label class="text-xs space-y-1 block">
+          <span>車位需求</span>
+          <select id="ndm-parking">${PARKING_PREFS.map((p) => `<option value="${esc(p)}" ${p === '不限' ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
+        </label>
+      </div>
+      <div class="space-y-1.5">
+        <span class="text-xs font-semibold text-[var(--foreground)] block">目標建築類型（可複選）</span>
+        <div class="flex flex-wrap gap-1.5">
+          ${BUILDING_TYPES.map((t) => `
+            <label class="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-[var(--border)] bg-[var(--background)] text-xs cursor-pointer select-none">
+              <input type="checkbox" name="ndm-type" value="${esc(t)}" class="accent-[var(--primary)]" ${t === '電梯大樓' ? 'checked' : ''} />
+              <span>${esc(t)}</span>
+            </label>
+          `).join('')}
+        </div>
+      </div>
+      <label class="text-xs space-y-1 block">
+        <span>必備條件／需求備註（選填）</span>
+        <input id="ndm-must" type="text" placeholder="例：近捷運、需電梯、三房兩衛" />
+      </label>
+      <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold btn-primary">確認建立需求</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  const buyerPicker = mountSearchablePicker({
+    containerId: 'ndm-buyer-picker',
+    hiddenInputId: 'ndm-buyer-id',
+    items: buildContactPickerItems(),
+    initialId: preselectContactId || '',
+    placeholder: '搜尋買方姓名、電話、LINE（空白分隔）...',
+    emptyText: '目前沒有標記「買方」的人脈',
+    filterRoles: ['買方'],
+    filterRoleLabel: '預設篩選：買方',
+  });
+  document.getElementById('f-new-demand').onsubmit = (e) => {
+    e.preventDefault();
+    const buyerId = buyerPicker.getValue();
+    if (!buyerId) { showToast('請先搜尋並選取一位買方聯絡人'); return; }
+    const dists = document.getElementById('ndm-districts').value
+      .split(/[\s,，、/／]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const prefTypes = [...document.querySelectorAll('input[name="ndm-type"]:checked')].map((el) => el.value);
+    const budgetMax = Number(document.getElementById('ndm-budget').value) || 0;
+    const id = genId('D');
+    db.buyerDemands.unshift({
+      id,
+      buyerContactId: buyerId,
+      source: document.getElementById('ndm-source').value || '個人',
+      partnerContactId: '',
+      prefDistricts: dists.length ? dists : ['中山區'],
+      prefTypes: prefTypes.length ? prefTypes : ['電梯大樓'],
+      budgetMax,
+      budgetFlexPct: 10,
+      minPingMain: 0,
+      layout: '2~3房',
+      parkingPref: document.getElementById('ndm-parking').value || '不限',
+      purpose: '首購',
+      mustHave: document.getElementById('ndm-must').value.trim(),
+      dealBreaker: '',
+      status: '正常看屋',
+      closedListingId: '',
+      closedReason: '',
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+      archivedAt: null,
+    });
+    ui.tab = 'rel';
+    ui.selectedContactId = buyerId;
+    ui.selectedDemandId = id;
+    ui.mobileDetailOpen = true;
+    closeModal();
+    persist(`已為「${getContact(buyerId)?.name || '買方'}」建立購屋需求`);
+    render();
+  };
+}
+
+function openEditDemandModal(demandId) {
+  const d = getDemand(demandId);
+  if (!d) return;
+  const buyer = getContact(d.buyerContactId);
+  const curTypes = new Set(Array.isArray(d.prefTypes) ? d.prefTypes : []);
+  openModal(`
+    <form id="f-edit-demand" class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <h3 class="font-bold text-base truncate">📋 ${esc(buyer?.name || '買方')} 的購屋需求單</h3>
+          <div class="text-[11px] text-[var(--muted-foreground)]">需求單與人脈分離：由「4. 關係」統一維護，並自動參與「2. 銷售 → 配對」。</div>
+        </div>
+        <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        ${buyer ? `<button type="button" id="edm-go-contact" class="px-2.5 py-1 rounded-lg text-xs font-semibold border border-[var(--border)] hover:border-[var(--primary)]">前往買方人脈頁 →</button>` : ''}
+        <button type="button" id="edm-quick-log" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary">＋ 記互動</button>
+        <button type="button" id="edm-del" class="px-2.5 py-1 text-xs font-semibold btn-danger-outline ml-auto">刪除需求</button>
+      </div>
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+        <label class="text-xs space-y-1 block"><span>需求狀態</span><select id="edm-status">${DEMAND_STATUSES.map((s) => `<option value="${esc(s)}" ${d.status === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block"><span>客源來源</span><select id="edm-source">${DEMAND_SOURCES.map((s) => `<option value="${esc(s)}" ${d.source === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block"><span>車位需求</span><select id="edm-parking">${PARKING_PREFS.map((s) => `<option value="${esc(s)}" ${d.parkingPref === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block"><span>預算上限（萬）</span><input id="edm-budget" type="number" step="any" value="${d.budgetMax || 0}" /></label>
+        <label class="text-xs space-y-1 block"><span>預算彈性 %</span><input id="edm-flex" type="number" value="${d.budgetFlexPct ?? 10}" /></label>
+        <label class="text-xs space-y-1 block"><span>最低實坪（坪）</span><input id="edm-ping" type="number" step="any" value="${d.minPingMain || 0}" /></label>
+        <label class="text-xs space-y-1 block"><span>格局</span><input id="edm-layout" type="text" value="${esc(d.layout || '')}" /></label>
+        <label class="text-xs space-y-1 block"><span>購屋目的</span><select id="edm-purpose">${PURPOSES.map((s) => `<option value="${esc(s)}" ${d.purpose === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-1 block col-span-2 sm:col-span-3"><span>目標行政區（空白／逗號分隔）</span><input id="edm-districts" type="text" value="${esc((d.prefDistricts || []).join(' '))}" placeholder="例：中山區 松山區" /></label>
+      </div>
+      <div class="space-y-1.5">
+        <span class="text-xs font-semibold text-[var(--foreground)] block">目標建築類型（可複選）</span>
+        <div class="flex flex-wrap gap-1.5">
+          ${BUILDING_TYPES.map((t) => `
+            <label class="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-[var(--border)] bg-[var(--background)] text-xs cursor-pointer select-none">
+              <input type="checkbox" name="edm-type" value="${esc(t)}" class="accent-[var(--primary)]" ${curTypes.has(t) ? 'checked' : ''} />
+              <span>${esc(t)}</span>
+            </label>
+          `).join('')}
+        </div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <label class="text-xs space-y-1 block"><span>必備條件</span><input id="edm-must" type="text" value="${esc(d.mustHave || '')}" /></label>
+        <label class="text-xs space-y-1 block"><span>明確抗性</span><input id="edm-deal" type="text" value="${esc(d.dealBreaker || '')}" /></label>
+      </div>
+      <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold btn-primary">儲存購屋需求</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  const goBtn = document.getElementById('edm-go-contact');
+  if (goBtn) goBtn.onclick = () => {
+    ui.tab = 'rel';
+    ui.selectedContactId = d.buyerContactId;
+    ui.mobileDetailOpen = true;
+    closeModal();
+    render();
+  };
+  document.getElementById('edm-quick-log').onclick = () => openQuickLogModal('demand', d.id);
+  document.getElementById('edm-del').onclick = () => openDeleteEntityModal('demand', d.id);
+  document.getElementById('f-edit-demand').onsubmit = (e) => {
+    e.preventDefault();
+    const dists = document.getElementById('edm-districts').value
+      .split(/[\s,，、/／]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const prefTypes = [...document.querySelectorAll('input[name="edm-type"]:checked')].map((el) => el.value);
+    d.status = document.getElementById('edm-status').value;
+    d.source = document.getElementById('edm-source').value;
+    d.parkingPref = document.getElementById('edm-parking').value;
+    d.budgetMax = Number(document.getElementById('edm-budget').value) || 0;
+    d.budgetFlexPct = Number(document.getElementById('edm-flex').value) || 0;
+    d.minPingMain = Number(document.getElementById('edm-ping').value) || 0;
+    d.layout = document.getElementById('edm-layout').value.trim();
+    d.purpose = document.getElementById('edm-purpose').value;
+    d.prefDistricts = dists.length ? dists : ['中山區'];
+    d.prefTypes = prefTypes.length ? prefTypes : ['電梯大樓'];
+    d.mustHave = document.getElementById('edm-must').value.trim();
+    d.dealBreaker = document.getElementById('edm-deal').value.trim();
+    d.updatedAt = nowIso();
+    closeModal();
+    persist(`已更新「${buyer?.name || '買方'}」的購屋需求單`);
+    render();
+  };
+}
+
+function openNewListingModal(preselectHouseId = '') {
+  let pickedHouseId = preselectHouseId || '';
+  let dupConfirmed = false;
+
+  openModal(`
+    <div class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="font-bold text-base">＋ 新增庫存房源</h3>
+        <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+      </div>
+
+      <!-- Merged entry switcher: 新增 vs 匯入 -->
+      <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs">
+        <button type="button" id="nl-tab-new" class="py-1.5 px-2 rounded-lg font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">✨ 新增（單筆建檔）</button>
+        <button type="button" id="nl-tab-import" class="py-1.5 px-2 rounded-lg font-bold text-[var(--muted-foreground)] hover:text-[var(--primary)]">⚡ 匯入（文字／Excel）</button>
+      </div>
+
+      <form id="f-new-listing" class="space-y-3">
+        <div class="space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-[var(--foreground)]">選擇房屋主檔（必填）</span>
+            <button type="button" id="nl-create-house" class="text-xs font-semibold text-[var(--primary)] hover:underline">＋ 尚未建檔？先建新房屋</button>
+          </div>
+          <div id="nl-house-picker"></div>
+        </div>
+
+        <div id="nl-dup-warn" class="hidden p-3 rounded-xl tint-warning border border-warning-soft text-xs space-y-2"></div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <label class="text-xs space-y-1 block"><span>案件來源</span><select id="nl-src">${LISTING_SOURCES.map((s) => `<option value="${esc(s)}" ${s === '個人' ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+          <label class="text-xs space-y-1 block"><span>委託類型</span><select id="nl-ctype">${CONTRACT_TYPES.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}</select></label>
+          <label class="text-xs space-y-1 block"><span>開價（萬・必填）</span><input id="nl-ask" type="number" step="any" placeholder="例：2880" required /></label>
+          <label class="text-xs space-y-1 block"><span>委託到期日</span><input id="nl-end" type="date" value="${addDays(todayStr(), 90)}" /></label>
+          <label class="text-xs space-y-1 block col-span-2"><span>案件編號（選填）</span><input id="nl-ref" type="text" placeholder="例：R295108" /></label>
+        </div>
+
+        <label class="text-xs space-y-1 block">
+          <span>看屋規則／承辦備註（選填）</span>
+          <textarea id="nl-rule" rows="2" placeholder="例：鑰匙在店、提前2小時約看..."></textarea>
+        </label>
+
+        <button type="submit" id="nl-submit" class="w-full py-2.5 rounded-xl text-sm font-bold btn-primary">確認建立庫存房源</button>
+      </form>
+    </div>
+  `);
+
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('nl-tab-import').onclick = () => openQuickImportModal('listing');
+  document.getElementById('nl-create-house').onclick = () => openNewHouseModal({ returnToNewListing: true });
+
+  const updateDupWarning = (hid) => {
+    pickedHouseId = hid || '';
+    dupConfirmed = false;
+    const box = document.getElementById('nl-dup-warn');
+    if (!pickedHouseId) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    const sameHouseListings = db.listings.filter((l) => l.houseId === pickedHouseId);
+    if (sameHouseListings.length > 0) {
+      box.classList.remove('hidden');
+      box.innerHTML = `
+        <div class="font-bold text-[var(--warning)]">⚠ 偵測到重複庫存警示：此房屋目前已有 ${sameHouseListings.length} 筆庫存紀錄！</div>
+        <div class="space-y-1">
+          ${sameHouseListings.map((l) => `<div>・<b>${esc(l.source)}案</b>｜${esc(l.status)}｜${esc(l.contractType)}｜開價 <b>${l.priceAsk} 萬</b>${l.externalRef ? `（${esc(l.externalRef)}）` : ''}</div>`).join('')}
+        </div>
+        <label class="inline-flex items-center gap-2 font-bold text-[var(--foreground)] cursor-pointer select-none pt-1">
+          <input id="nl-dup-confirm" type="checkbox" class="accent-[var(--warning)]" />
+          <span>我已知曉重複，仍要為此房屋建立新一筆庫存（例如重新委託／不同來源）</span>
+        </label>
+      `;
+      const cb = document.getElementById('nl-dup-confirm');
+      if (cb) cb.onchange = () => { dupConfirmed = cb.checked; };
+    } else {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+    }
+  };
+
+  const housePicker = mountSearchablePicker({
+    containerId: 'nl-house-picker',
+    hiddenInputId: 'nl-hid',
+    items: buildHousePickerItems(),
+    initialId: preselectHouseId || '',
+    placeholder: '關鍵字  空白分隔...',
+    emptyText: '尚無房屋主檔，請先點右上「先建新房屋」或切換上方「⚡ 匯入」',
+    onChange: updateDupWarning,
+  });
+  if (preselectHouseId) updateDupWarning(preselectHouseId);
+
+  document.getElementById('f-new-listing').onsubmit = (e) => {
+    e.preventDefault();
+    const hId = housePicker.getValue() || pickedHouseId;
+    if (!hId) { showToast('請先搜尋並選取一筆房屋主檔'); return; }
+    const existingSame = db.listings.filter((l) => l.houseId === hId);
+    const dupCb = document.getElementById('nl-dup-confirm');
+    if (existingSame.length > 0 && !(dupConfirmed || dupCb?.checked)) {
+      showToast('此房屋已有庫存紀錄，請先勾選上方重複確認方塊再送出');
+      return;
+    }
+    const ask = Number(document.getElementById('nl-ask').value) || 0;
+    const src = document.getElementById('nl-src').value || '個人';
+    const id = genId('L');
+    const now = nowIso();
+    db.listings.unshift({
+      id,
+      houseId: hId,
+      source: src,
+      sourceRefId: '',
+      sourceDevCaseId: '',
+      contractType: document.getElementById('nl-ctype').value || '一般',
+      contractStart: todayStr(),
+      contractEnd: document.getElementById('nl-end').value || addDays(todayStr(), 90),
+      priceAskOriginal: ask,
+      priceAsk: ask,
+      priceBottom: 0,
+      priceBottomSource: src === '個人' ? '屋主委託書' : '同事告知',
+      priceBottomConfidence: '待查證',
+      priceLocked: false,
+      status: '銷售中',
+      viewingRule: document.getElementById('nl-rule').value.trim(),
+      internalNote: '',
+      externalRef: document.getElementById('nl-ref').value.trim(),
+      closedDate: '',
+      closedPrice: 0,
+      closedNote: '',
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+    });
+    ui.tab = 'sales';
+    ui.salesSub = 'listing';
+    ui.selectedListingId = id;
+    ui.mobileDetailOpen = true;
+    closeModal();
+    persist(`已新增庫存「${getHouseDisplayTitle(getHouse(hId))}」`);
+    render();
+  };
+}
+
+function openNewDevModal() {
+  let mode = 'new'; // 'new' | 'existing'
+  let includeActiveListings = false;
+  let draftUrlsNew = [''];
+  let draftUrlsExist = [''];
+  const activeListingHouseIds = new Set(
+    db.listings.filter((l) => ['銷售中', '收斡議價中'].includes(l.status)).map((l) => l.houseId)
+  );
+
+  const renderModalContent = () => {
+    openModal(`
+      <div class="space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="font-bold text-base">＋ 建立新開發物件</h3>
+          <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
+        </div>
+        <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs">
+          <button type="button" id="ndv-tab-new" class="py-1.5 px-2 rounded-lg font-bold ${mode === 'new' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">✨ 新建開發物件</button>
+          <button type="button" id="ndv-tab-exist" class="py-1.5 px-2 rounded-lg font-bold ${mode === 'existing' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">🔗 從既有房屋主檔</button>
+        </div>
+
+        ${mode === 'new' ? `
+          <form id="f-new-dev-fresh" class="space-y-3">
+            <div class="text-xs text-[var(--muted-foreground)]">
+              以<b>門牌地址</b>為主快速留存線索，系統將同步建立一筆新的<b>房屋主檔</b>與<b>開發追蹤單</b>。
+            </div>
+            <div class="grid grid-cols-2 gap-2.5">
+              <label class="text-xs space-y-1 block"><span>縣市</span><input id="ndv-city" type="text" value="台北市" required /></label>
+              <label class="text-xs space-y-1 block"><span>行政區</span><input id="ndv-dist" type="text" value="中山區" required /></label>
+              <label class="text-xs space-y-1 block col-span-2"><span>門牌地址（含樓層／戶別・必填）</span><input id="ndv-addr" type="text" placeholder="例：建國北路二段107號" required /></label>
+              <label class="text-xs space-y-1 block col-span-2"><span>物件案名／標題（選填）</span><input id="ndv-title" type="text" placeholder="留空則自動以地址顯示，簽回上架前再命名" /></label>
+              <label class="text-xs space-y-1 block col-span-2"><span>所屬社區名稱（選填・需與地址相似度 ≥70% 才會建議歸類）</span><input id="ndv-comm-name" type="text" placeholder="例：興安華城（空白不自動歸入其他社區）" /></label>
+              <label class="text-xs space-y-1 block col-span-2"><span>屋主姓名／稱呼（選填・謄本或鄰居線索）</span><input id="ndv-owner-name" type="text" placeholder="例：陳大明／王太太" /></label>
+              <label class="text-xs space-y-1 block col-span-2"><span>房東戶籍地／通訊地址（選填・寄開發信自動帶入）</span><input id="ndv-owner-mail" type="text" placeholder="例：台北市中正區南海路2巷..." /></label>
+              <div class="col-span-2 space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-semibold text-[var(--foreground)]">🔗 同業／競品網址（選填・支援多組）</span>
+                  <button type="button" id="ndv-add-url" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary shrink-0 whitespace-nowrap">＋ 新增網址</button>
+                </div>
+                <div id="ndv-urls-wrap" class="space-y-1.5"></div>
+              </div>
+              <label class="text-xs space-y-1 block col-span-2"><span>建號（防重鍵，選填）</span><input id="ndv-reg" type="text" placeholder="例：04383-000" /></label>
+              <label class="text-xs space-y-1 block"><span>建築類型</span><select id="ndv-btype">${BUILDING_TYPES.map((t) => `<option>${t}</option>`).join('')}</select></label>
+              <label class="text-xs space-y-1 block"><span>車位</span><select id="ndv-park">${PARKING_TYPES.map((t) => `<option>${t}</option>`).join('')}</select></label>
+              <label class="text-xs space-y-1 block"><span>開發來源</span><select id="ndv-src">${DEV_SOURCES.map((s) => `<option>${s}</option>`).join('')}</select></label>
+              <label class="text-xs space-y-1 block"><span>初始開發狀態</span><select id="ndv-st">${DEV_STATUSES.map((s) => `<option value="${esc(s)}" ${s === 'C・初接觸' ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+            </div>
+            <div id="ndv-dup-warn" class="hidden p-2.5 rounded-lg tint-warning text-xs space-y-1"></div>
+            <div id="ndv-comm-suggest" class="hidden p-2.5 rounded-lg tint-success border border-primary-soft text-xs space-y-1"></div>
+            <label class="text-xs space-y-1 block">
+              <span>陌生開發／屋主與鄰居線索（選填・不強制建人脈）</span>
+              <textarea id="ndv-clue" rows="2" placeholder="例：謄本姓林、鄰居說屋主已搬去永和、疑似空屋／繼承取得逾6年..."></textarea>
+            </label>
+            <label class="text-xs space-y-1 block">
+              <span>初步開發筆記（選填）</span>
+              <textarea id="ndv-note" rows="2" placeholder="例：對照同巷競品開價、預計本週寄第一輪開發信..."></textarea>
+            </label>
+            <details class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-2.5 text-xs">
+              <summary class="cursor-pointer font-semibold text-[var(--muted-foreground)] select-none">👤 關聯既有屋主／聯絡人（次要選填・陌生開發可留空）</summary>
+              <div class="mt-2 space-y-1">
+                <div class="text-[11px] text-[var(--muted-foreground)]">陌生開發可留空，先填上方文字線索即可；若已認識屋主可於此搜尋關聯。</div>
+                <div id="ndv-owner-picker"></div>
+              </div>
+            </details>
+            <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold btn-primary">確認建立房屋主檔＋開發單</button>
+          </form>
+        ` : `
+          <form id="f-new-dev-exist" class="space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span class="text-[var(--muted-foreground)]">預設排除目前已在售庫存的房屋，避免重複開單。</span>
+              <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-[var(--primary)] font-semibold shrink-0">
+                <input id="ndv-inc-active" type="checkbox" class="accent-[var(--primary)]" ${includeActiveListings ? 'checked' : ''} />
+                <span>含在售庫存房屋</span>
+              </label>
+            </div>
+            <div class="space-y-1">
+              <span class="text-xs font-semibold text-[var(--foreground)] block">搜尋既有房屋主檔（必填）</span>
+              <div id="ndv-house-picker"></div>
+            </div>
+            <div class="grid grid-cols-2 gap-2.5">
+              <label class="text-xs space-y-1 block col-span-2"><span>屋主姓名／稱呼（選填）</span><input id="ndve-owner-name" type="text" placeholder="例：陳大明／王太太" /></label>
+              <label class="text-xs space-y-1 block"><span>開發來源</span><select id="ndve-src">${DEV_SOURCES.map((s) => `<option>${s}</option>`).join('')}</select></label>
+              <label class="text-xs space-y-1 block"><span>初始開發狀態</span><select id="ndve-st">${DEV_STATUSES.map((s) => `<option value="${esc(s)}" ${s === 'C・初接觸' ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+              <div class="col-span-2 space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-semibold text-[var(--foreground)]">🔗 同業／競品網址（選填・支援多組）</span>
+                  <button type="button" id="ndve-add-url" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary shrink-0 whitespace-nowrap">＋ 新增網址</button>
+                </div>
+                <div id="ndve-urls-wrap" class="space-y-1.5"></div>
+              </div>
+            </div>
+            <label class="text-xs space-y-1 block">
+              <span>開發切入點與備註（選填）</span>
+              <textarea id="ndve-note" rows="2" placeholder="例：重啟追蹤原因、屋主近況..."></textarea>
+            </label>
+            <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold btn-primary">確認建立開發追蹤單</button>
+          </form>
+        `}
+      </div>
+    `);
+
+    document.getElementById('m-close').onclick = closeModal;
+    document.getElementById('ndv-tab-new').onclick = () => { if (mode !== 'new') { mode = 'new'; renderModalContent(); } };
+    document.getElementById('ndv-tab-exist').onclick = () => { if (mode !== 'existing') { mode = 'existing'; renderModalContent(); } };
+
+    const mountUrlList = (wrapId, addBtnId, arr) => {
+      const wrap = document.getElementById(wrapId);
+      const renderUrls = () => {
+        if (!wrap) return;
+        wrap.innerHTML = arr.map((u, i) => `
+          <div class="flex items-center gap-1.5">
+            <input type="url" data-draft-url-idx="${i}" value="${esc(u)}" placeholder="例：https://sale.591.com.tw/..." class="flex-1 min-w-0" />
+            ${arr.length > 1 ? `<button type="button" data-draft-url-rm="${i}" class="px-2 py-1.5 text-xs btn-danger-outline shrink-0" title="移除此網址">✕</button>` : ''}
+          </div>
+        `).join('');
+        wrap.querySelectorAll('[data-draft-url-idx]').forEach((inp) => {
+          inp.oninput = () => { arr[Number(inp.dataset.draftUrlIdx)] = inp.value; };
+        });
+        wrap.querySelectorAll('[data-draft-url-rm]').forEach((btn) => {
+          btn.onclick = () => { arr.splice(Number(btn.dataset.draftUrlRm), 1); renderUrls(); };
+        });
+      };
+      renderUrls();
+      const addBtn = document.getElementById(addBtnId);
+      if (addBtn) addBtn.onclick = () => { arr.push(''); renderUrls(); };
+    };
+
+    if (mode === 'new') {
+      mountUrlList('ndv-urls-wrap', 'ndv-add-url', draftUrlsNew);
+      let suggestedCommId = '';
+      const checkDup = () => {
+        const city = document.getElementById('ndv-city').value;
+        const dist = document.getElementById('ndv-dist').value;
+        const addr = document.getElementById('ndv-addr').value;
+        const commName = document.getElementById('ndv-comm-name').value;
+        const hits = findDuplicateHouses(
+          document.getElementById('ndv-reg').value,
+          city,
+          dist,
+          addr
+        );
+        const box = document.getElementById('ndv-dup-warn');
+        if (hits.length) {
+          box.classList.remove('hidden');
+          box.innerHTML = `<div class="font-bold">⚠ 偵測到疑似重複房屋（可改切換上方「從既有房屋主檔」建立）：</div>` + hits.map((x) => `<div>• ${esc(getHouseAssetTag(x.house).full)}｜${esc(getHouseDisplayTitle(x.house))} — ${x.reason}</div>`).join('');
+        } else box.classList.add('hidden');
+
+        const cBox = document.getElementById('ndv-comm-suggest');
+        const cHit = matchCommunityByNameAndAddress(commName, city, dist, addr);
+        if (cHit?.community) {
+          suggestedCommId = cHit.community.id;
+          cBox.classList.remove('hidden');
+          cBox.innerHTML = `
+            <label class="inline-flex items-center gap-2 cursor-pointer select-none font-semibold text-[var(--primary)]">
+              <input id="ndv-bind-comm" type="checkbox" checked class="accent-[var(--primary)]" />
+              <span>🏢 偵測到所屬社區「${esc(cHit.community.title)}」（社區同名＋地址相似度 ${Math.round(cHit.similarity * 100)}%）— 自動歸類</span>
+            </label>
+          `;
+        } else {
+          suggestedCommId = '';
+          cBox.classList.add('hidden');
+        }
+      };
+      ['ndv-comm-name', 'ndv-reg', 'ndv-city', 'ndv-dist', 'ndv-addr'].forEach((id) => { document.getElementById(id).oninput = checkDup; });
+
+      const ownerPicker = mountSearchablePicker({
+        containerId: 'ndv-owner-picker',
+        hiddenInputId: 'ndv-owner-id',
+        items: buildContactPickerItems(),
+        placeholder: '搜尋屋主或聯絡人姓名、電話、LINE（選填）...',
+        emptyText: '查無符合人脈',
+      });
+
+      document.getElementById('f-new-dev-fresh').onsubmit = (e) => {
+        e.preventDefault();
+        const city = document.getElementById('ndv-city').value.trim() || '台北市';
+        const dist = document.getElementById('ndv-dist').value.trim() || '中山區';
+        const addr = document.getElementById('ndv-addr').value.trim();
+        if (!addr) { showToast('請先填寫門牌地址（含樓層／戶別）'); return; }
+        const rawTitle = document.getElementById('ndv-title').value.trim();
+        const rawCommName = document.getElementById('ndv-comm-name').value.trim();
+        const title = rawTitle || `${dist} ${addr}`.trim();
+        const ownerName = document.getElementById('ndv-owner-name').value.trim();
+        const ownerMail = document.getElementById('ndv-owner-mail').value.trim();
+        const compUrls = draftUrlsNew.map((u) => String(u || '').trim()).filter(Boolean);
+        const clue = document.getElementById('ndv-clue').value.trim();
+        const devNote = document.getElementById('ndv-note').value.trim();
+        const ownerCid = ownerPicker.getValue();
+        const bindChk = document.getElementById('ndv-bind-comm');
+        let finalCommId = '';
+        if (suggestedCommId && bindChk && bindChk.checked) {
+          finalCommId = suggestedCommId;
+        } else if (!bindChk && rawCommName) {
+          const autoHit = matchCommunityByNameAndAddress(rawCommName, city, dist, addr);
+          if (autoHit?.community) finalCommId = autoHit.community.id;
+        }
+        const hId = genId('H');
+        const now = nowIso();
+        db.houses.unshift({
+          id: hId,
+          buildingRegNo: document.getElementById('ndv-reg').value.trim(),
+          landRegNo: '',
+          city,
+          district: dist,
+          addressRaw: addr,
+          addressKey: normalizeAddressKey(city, dist, addr),
+          communityId: finalCommId,
+          title,
+          buildingType: document.getElementById('ndv-btype').value,
+          pingMain: 0,
+          pingSub: 0,
+          pingTotal: 0,
+          pingLand: 0,
+          parkingType: document.getElementById('ndv-park').value,
+          parkingNote: '',
+          builtDate: '',
+          zoning: '',
+          owners: ownerCid ? [{ contactId: ownerCid, shareRatio: '1/1', isPrimary: true, contactStatus: '尚未聯繫', note: '' }] : [],
+          relatedContacts: [],
+          ownerMailAddress: ownerMail,
+          acquiredNote: clue,
+          transcriptDate: '',
+          archiveRef: '',
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+        });
+        const devId = genId('DV');
+        db.devCases.unshift({
+          id: devId,
+          houseId: hId,
+          ownerName,
+          devSource: document.getElementById('ndv-src').value,
+          status: document.getElementById('ndv-st').value,
+          ownerMotivation: '未接觸',
+          estPriceAsk: 0,
+          competitorRef: '',
+          competitorPrice: 0,
+          competitorUrl: compUrls[0] || '',
+          competitorUrls: compUrls,
+          promotedListingId: '',
+          closedReason: '',
+          note: devNote,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+        });
+        ui.tab = 'dev';
+        ui.devSub = 'devCase';
+        ui.selectedDevId = devId;
+        ui.selectedHouseId = hId;
+        ui.mobileDetailOpen = true;
+        closeModal();
+        persist(`已新建開發物件「${title}」（同步建立房屋主檔＋開發單）`);
+        render();
+      };
+    } else {
+      mountUrlList('ndve-urls-wrap', 'ndve-add-url', draftUrlsExist);
+      const excludeIds = includeActiveListings ? [] : [...activeListingHouseIds];
+      const housePicker = mountSearchablePicker({
+        containerId: 'ndv-house-picker',
+        hiddenInputId: 'ndve-hid',
+        items: buildHousePickerItems(excludeIds),
+        placeholder: '關鍵字  空白分隔...',
+        emptyText: includeActiveListings ? '查無符合房屋主檔' : '查無非在售庫存之既有房屋（可切換上方「新建開發物件」或勾選含在售庫存）',
+      });
+      document.getElementById('ndv-inc-active').onchange = (e) => {
+        includeActiveListings = e.target.checked;
+        renderModalContent();
+      };
+      document.getElementById('f-new-dev-exist').onsubmit = (e) => {
+        e.preventDefault();
+        const hId = housePicker.getValue();
+        if (!hId) { showToast('請先搜尋並選取一筆既有房屋主檔'); return; }
+        const compUrls = draftUrlsExist.map((u) => String(u || '').trim()).filter(Boolean);
+        const devId = genId('DV');
+        const now = nowIso();
+        db.devCases.unshift({
+          id: devId,
+          houseId: hId,
+          ownerName: document.getElementById('ndve-owner-name').value.trim(),
+          devSource: document.getElementById('ndve-src').value,
+          status: document.getElementById('ndve-st').value,
+          ownerMotivation: '未接觸',
+          estPriceAsk: 0,
+          competitorRef: '',
+          competitorPrice: 0,
+          competitorUrl: compUrls[0] || '',
+          competitorUrls: compUrls,
+          promotedListingId: '',
+          closedReason: '',
+          note: document.getElementById('ndve-note').value.trim(),
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+        });
+        ui.tab = 'dev';
+        ui.devSub = 'devCase';
+        ui.selectedDevId = devId;
+        ui.mobileDetailOpen = true;
+        closeModal();
+        persist(`已為「${getHouseDisplayTitle(getHouse(hId)) || hId}」建立開發追蹤單`);
+        render();
+      };
+    }
+  };
+
+  renderModalContent();
+}
+
+function getDeleteImpact(type, id) {
+  if (type === 'devCase') {
+    const dv = getDevCase(id);
+    const h = getHouse(dv?.houseId);
+    return {
+      title: `開發追蹤單｜${h?.title || id}`,
+      impacts: [
+        `將移除 ${db.letterHistory.filter((x) => x.devCaseId === id).length} 筆對應開發信紀錄（LetterHistory）`,
+        `將移除 ${db.reminders.filter((r) => r.sourceType === 'devCase' && r.sourceId === id).length} 筆關聯提醒`,
+        `永久房屋主檔（${getHouseAssetTag(h).code}）與歷史互動紀錄仍會保留`,
+      ],
+    };
+  }
+  if (type === 'house') {
+    const h = getHouse(id);
+    const devCnt = db.devCases.filter((d) => d.houseId === id).length;
+    const listCnt = db.listings.filter((l) => l.houseId === id).length;
+    const tag = getHouseAssetTag(h);
+    return {
+      title: `房屋主檔｜${tag.full}`,
+      impacts: [
+        devCnt ? `⚠ 將同步刪除掛載於此房屋的 ${devCnt} 筆開發追蹤單與其寄信紀錄` : '無進行中或歷史開發單受影響',
+        listCnt ? `⚠ 將同步刪除掛載於此房屋的 ${listCnt} 筆庫存委售單、調價／配對／斡旋紀錄` : '無庫存委售單受影響',
+        '屋主人物主檔（4. 關係）會完整保留不被刪除',
+      ],
+    };
+  }
+  if (type === 'community') {
+    const c = getComm(id);
+    const hCnt = db.houses.filter((h) => h.communityId === id).length;
+    return {
+      title: `社區情報｜${c?.title || id}`,
+      impacts: [
+        hCnt ? `將自動解除 ${hCnt} 筆房屋主檔的所屬社區關聯（房屋主檔保留不刪）` : '目前無房屋主檔連結此社區',
+        `將移除 ${db.reminders.filter((r) => r.sourceType === 'community' && r.sourceId === id).length} 筆社區提醒`,
+      ],
+    };
+  }
+  if (type === 'contact') {
+    const c = getContact(id);
+    const ownCnt = db.houses.filter((h) => (h.owners || []).some((o) => o.contactId === id)).length;
+    const demCnt = db.buyerDemands.filter((d) => d.buyerContactId === id).length;
+    const refCnt = db.listings.filter((l) => l.sourceRefId === id).length + db.buyerDemands.filter((d) => d.partnerContactId === id).length;
+    return {
+      title: `關係人｜${c?.name || id}`,
+      impacts: [
+        ownCnt ? `將自 ${ownCnt} 筆房屋的共有屋主名單中移除此人關聯` : '無關聯房屋屋主紀錄',
+        demCnt ? `⚠ 將同步刪除該買方的 ${demCnt} 筆購屋需求單及其配對／斡旋紀錄` : '無關聯買方需求單',
+        refCnt ? `將自動清空 ${refCnt} 筆承辦／配案窗口引用，避免殘留失效 ID` : '無承辦／配案窗口引用',
+        '將自動清理他人名下的介紹人與定向關係連結',
+      ],
+    };
+  }
+  if (type === 'listing') {
+    const l = getListing(id);
+    const h = getHouse(l?.houseId);
+    const mCnt = db.matches.filter((m) => m.listingId === id).length;
+    return {
+      title: `庫存房源｜${h?.title || id}`,
+      impacts: [
+        `將移除此委售單的 ${db.priceHistory.filter((p) => p.listingId === id).length} 筆調價紀錄與 ${mCnt} 筆配對／斡旋追蹤`,
+        `房屋主檔（${getHouseAssetTag(h).code}）會完整保留`,
+      ],
+    };
+  }
+  if (type === 'demand') {
+    const d = getDemand(id);
+    const b = getContact(d?.buyerContactId);
+    const mCnt = db.matches.filter((m) => m.demandId === id).length;
+    return {
+      title: `買方需求｜${b?.name || id}`,
+      impacts: [
+        `將移除此需求單的 ${mCnt} 筆配對／斡旋追蹤與對應提醒`,
+        `買方人物主檔（${b?.name || ''}）仍永久保留於「4. 關係」`,
+      ],
+    };
+  }
+  return { title: id, impacts: [] };
+}
+
+function deleteEntitySafely(type, id) {
+  const prevReminders = [...db.reminders];
+  if (type === 'devCase') {
+    db.devCases = db.devCases.filter((x) => x.id !== id);
+    db.letterHistory = db.letterHistory.filter((x) => x.devCaseId !== id);
+    db.reminders = db.reminders.filter((r) => !(r.sourceType === 'devCase' && r.sourceId === id));
+    db.listings.forEach((l) => { if (l.sourceDevCaseId === id) l.sourceDevCaseId = ''; });
+    ui.selectedDevId = db.devCases[0]?.id || null;
+  } else if (type === 'house') {
+    const devIds = new Set(db.devCases.filter((d) => d.houseId === id).map((d) => d.id));
+    const listIds = new Set(db.listings.filter((l) => l.houseId === id).map((l) => l.id));
+    const matchIds = new Set(db.matches.filter((m) => listIds.has(m.listingId)).map((m) => m.id));
+    db.houses = db.houses.filter((x) => x.id !== id);
+    db.devCases = db.devCases.filter((d) => d.houseId !== id);
+    db.letterHistory = db.letterHistory.filter((lh) => lh.houseId !== id && !devIds.has(lh.devCaseId));
+    db.listings = db.listings.filter((l) => l.houseId !== id);
+    db.priceHistory = db.priceHistory.filter((ph) => !listIds.has(ph.listingId));
+    db.matches = db.matches.filter((m) => !listIds.has(m.listingId));
+    db.offerHistory = db.offerHistory.filter((of) => !listIds.has(of.listingId) && !matchIds.has(of.matchId));
+    db.reminders = db.reminders.filter((r) => !(
+      (r.sourceType === 'devCase' && devIds.has(r.sourceId)) ||
+      (r.sourceType === 'listing' && listIds.has(r.sourceId)) ||
+      (r.sourceType === 'match' && matchIds.has(r.sourceId))
+    ));
+    ui.selectedHouseId = db.houses[0]?.id || null;
+    ui.selectedDevId = db.devCases[0]?.id || null;
+    ui.selectedListingId = db.listings[0]?.id || null;
+  } else if (type === 'community') {
+    db.communities = db.communities.filter((x) => x.id !== id);
+    db.houses.forEach((h) => { if (h.communityId === id) h.communityId = ''; });
+    db.reminders = db.reminders.filter((r) => !(r.sourceType === 'community' && r.sourceId === id));
+    ui.selectedCommId = db.communities[0]?.id || null;
+  } else if (type === 'contact') {
+    const demandIds = new Set(db.buyerDemands.filter((d) => d.buyerContactId === id).map((d) => d.id));
+    const matchIds = new Set(db.matches.filter((m) => demandIds.has(m.demandId)).map((m) => m.id));
+    db.contacts = db.contacts.filter((x) => x.id !== id);
+    db.contacts.forEach((c) => {
+      if (c.referredByContactId === id) c.referredByContactId = '';
+      if (Array.isArray(c.relatedContacts)) c.relatedContacts = c.relatedContacts.filter((rc) => rc.targetContactId !== id);
+    });
+    db.houses.forEach((h) => {
+      if (Array.isArray(h.owners)) h.owners = h.owners.filter((o) => o.contactId !== id);
+      if (Array.isArray(h.relatedContacts)) h.relatedContacts = h.relatedContacts.filter((rc) => rc.contactId !== id);
+    });
+    db.communities.forEach((cm) => { if (Array.isArray(cm.contactIds)) cm.contactIds = cm.contactIds.filter((cid) => cid !== id); });
+    db.listings.forEach((l) => { if (l.sourceRefId === id) l.sourceRefId = ''; });
+    db.buyerDemands.forEach((d) => { if (d.partnerContactId === id) d.partnerContactId = ''; });
+    db.buyerDemands = db.buyerDemands.filter((d) => d.buyerContactId !== id);
+    db.matches = db.matches.filter((m) => !demandIds.has(m.demandId));
+    db.offerHistory = db.offerHistory.filter((of) => !demandIds.has(of.demandId) && !matchIds.has(of.matchId));
+    db.reminders = db.reminders.filter((r) => !(
+      (r.sourceType === 'contact' && r.sourceId === id) ||
+      (r.sourceType === 'demand' && demandIds.has(r.sourceId)) ||
+      (r.sourceType === 'match' && matchIds.has(r.sourceId))
+    ));
+    db.reminders.forEach((r) => { if (Array.isArray(r.contactIds)) r.contactIds = r.contactIds.filter((cid) => cid !== id); });
+    ui.selectedContactId = db.contacts[0]?.id || null;
+    ui.selectedDemandId = db.buyerDemands[0]?.id || null;
+  } else if (type === 'listing') {
+    const matchIds = new Set(db.matches.filter((m) => m.listingId === id).map((m) => m.id));
+    db.listings = db.listings.filter((x) => x.id !== id);
+    db.priceHistory = db.priceHistory.filter((ph) => ph.listingId !== id);
+    db.matches = db.matches.filter((m) => m.listingId !== id);
+    db.offerHistory = db.offerHistory.filter((of) => of.listingId !== id && !matchIds.has(of.matchId));
+    db.devCases.forEach((d) => { if (d.promotedListingId === id) d.promotedListingId = ''; });
+    db.reminders = db.reminders.filter((r) => !(
+      (r.sourceType === 'listing' && r.sourceId === id) ||
+      (r.sourceType === 'match' && matchIds.has(r.sourceId))
+    ));
+    ui.selectedListingId = db.listings[0]?.id || null;
+  } else if (type === 'demand') {
+    const matchIds = new Set(db.matches.filter((m) => m.demandId === id).map((m) => m.id));
+    db.buyerDemands = db.buyerDemands.filter((x) => x.id !== id);
+    db.matches = db.matches.filter((m) => m.demandId !== id);
+    db.offerHistory = db.offerHistory.filter((of) => of.demandId !== id && !matchIds.has(of.matchId));
+    db.reminders = db.reminders.filter((r) => !(
+      (r.sourceType === 'demand' && r.sourceId === id) ||
+      (r.sourceType === 'match' && matchIds.has(r.sourceId))
+    ));
+    ui.selectedDemandId = db.buyerDemands[0]?.id || null;
+  }
+  const remainingIds = new Set(db.reminders.map((r) => r.id));
+  prevReminders.forEach((r) => {
+    if (!remainingIds.has(r.id) && (r.gcalEventId || (r.status !== 'done' && r.dueDate))) {
+      syncReminderToCalendar('delete', r);
+    }
+  });
+  pruneOrphanedActivityLogs(db);
+  ui.mobileDetailOpen = false;
+}
+
+function openDeleteEntityModal(type, id, opts = {}) {
+  const info = getDeleteImpact(type, id);
+  let targetHouseId = '';
+  let isOrphanHouse = false;
+  if (type === 'devCase' || type === 'listing') {
+    targetHouseId = (type === 'devCase' ? getDevCase(id)?.houseId : getListing(id)?.houseId) || '';
+    if (targetHouseId && getHouse(targetHouseId)) {
+      const otherDevCount = db.devCases.filter((d) => d.houseId === targetHouseId && !(type === 'devCase' && d.id === id)).length;
+      const otherListCount = db.listings.filter((l) => l.houseId === targetHouseId && !(type === 'listing' && l.id === id)).length;
+      isOrphanHouse = otherDevCount === 0 && otherListCount === 0;
+    }
+  }
+
+  openModal(`
+    <div class="space-y-3.5">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-base text-[var(--error)]">確認刪除資料</h3>
+        <button id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)]">✕</button>
+      </div>
+      <div class="p-3 rounded-xl bg-[var(--background)] border border-error-soft text-sm font-bold">${esc(info.title)}</div>
+      <div class="space-y-1.5 text-xs">
+        <div class="font-semibold text-[var(--muted-foreground)]">刪除影響範圍（系統會自動清理外鍵引用，不殘留失效關聯）：</div>
+        <ul class="list-disc pl-5 space-y-1 text-[var(--foreground)]">
+          ${info.impacts.map((line) => `<li>${esc(line)}</li>`).join('')}
+        </ul>
+      </div>
+      ${isOrphanHouse ? `
+        <label class="flex items-start gap-2 p-2.5 rounded-xl tint-warning border border-warning-soft text-xs cursor-pointer select-none">
+          <input id="m-del-orphan-house" type="checkbox" class="mt-0.5 accent-[var(--error)]" />
+          <span class="font-semibold text-[var(--foreground)]">同時刪除底層房屋主檔（此房屋已無其他開發／庫存紀錄）</span>
+        </label>
+      ` : ''}
+      <div class="grid grid-cols-2 gap-2 pt-1">
+        <button id="m-cancel" class="py-2.5 rounded-[12px] text-xs font-semibold border border-[var(--border)] bg-[var(--card)]">取消</button>
+        <button id="m-confirm-del" class="py-2.5 rounded-[12px] text-xs font-bold bg-[var(--error)] text-[var(--primary-foreground)]">確認永久刪除</button>
+      </div>
+    </div>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('m-cancel').onclick = closeModal;
+  document.getElementById('m-confirm-del').onclick = () => {
+    const alsoDelHouse = isOrphanHouse && Boolean(document.getElementById('m-del-orphan-house')?.checked);
+    deleteEntitySafely(type, id);
+    if (alsoDelHouse && targetHouseId) {
+      deleteEntitySafely('house', targetHouseId);
+    }
+    closeModal();
+    persist(alsoDelHouse ? `已刪除：${info.title}（並一併刪除底層房屋主檔）` : `已刪除：${info.title}`);
+    render();
+    if (typeof opts.onAfterDelete === 'function') opts.onAfterDelete();
+  };
+}
+
+
+// =========================================================================
+// 12. Master Render & Event Wiring
+// =========================================================================
+function updateNav() {
+  const f = computeTodayFeed();
+  const badge = document.getElementById('mob-p0-badge');
+  if (badge) {
+    if (f.buckets.P0.length > 0) { badge.textContent = f.buckets.P0.length; badge.classList.remove('hidden'); }
+    else badge.classList.add('hidden');
+  }
+  document.querySelectorAll('.nav-btn').forEach((b) => {
+    const a = b.dataset.tab === ui.tab;
+    b.className = a ? 'nav-btn px-3.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] transition whitespace-nowrap' : 'nav-btn px-3.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition whitespace-nowrap';
+  });
+  document.querySelectorAll('.mob-nav-btn').forEach((b) => {
+    const a = b.dataset.tab === ui.tab;
+    b.className = a ? 'mob-nav-btn flex flex-col items-center gap-0.5 py-1 rounded-lg text-xs font-bold text-[var(--primary)] relative' : 'mob-nav-btn flex flex-col items-center gap-0.5 py-1 rounded-lg text-xs font-medium text-[var(--muted-foreground)] relative';
+  });
+}
+
+const HORIZONTAL_SCROLL_BAR_IDS = ['rel-filter-bar', 'listing-src-filter-bar', 'listing-st-filter-bar', 'dev-src-filter-bar', 'dev-st-filter-bar'];
+
+function render() {
+  const savedScrolls = {};
+  HORIZONTAL_SCROLL_BAR_IDS.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) savedScrolls[id] = el.scrollLeft || 0;
+  });
+  const main = document.getElementById('app-main');
+  if (ui.tab === 'today') main.innerHTML = renderToday();
+  else if (ui.tab === 'sales') main.innerHTML = renderSales();
+  else if (ui.tab === 'dev') main.innerHTML = renderDev();
+  else if (ui.tab === 'rel') main.innerHTML = renderRel();
+  updateNav();
+  bindEvents();
+  HORIZONTAL_SCROLL_BAR_IDS.forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (id in savedScrolls) {
+      el.scrollLeft = savedScrolls[id];
+    }
+    const activeBtn = el.querySelector('[data-active="true"]');
+    if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+      try { activeBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (_) {}
+    }
+  });
+}
+
+function bindEvents() {
+  // Standalone reminder
+  const fRem = document.getElementById('form-standalone-rem');
+  if (fRem) fRem.onsubmit = (e) => {
+    e.preventDefault();
+    const txt = document.getElementById('inp-standalone-rem').value.trim();
+    if (!txt) return;
+    const dueDate = document.getElementById('inp-standalone-date')?.value || todayStr();
+    const dueTime = normalizeDueTime(document.getElementById('inp-standalone-time')?.value);
+    const id = genId('R');
+    const newRem = { id, sourceType: 'standalone', sourceId: '', kind: 'manual', dedupKey: `standalone:${id}`, title: txt, dueDate, dueTime, gcalEventId: '', contactIds: [], isContractObligation: false, status: 'open', snoozeCount: 0, originLogId: '', completedAt: null, createdAt: nowIso(), updatedAt: nowIso() };
+    db.reminders.unshift(newRem);
+    syncReminderToCalendar('upsert', newRem);
+    persist('已加入今日臨時雜事'); render();
+  };
+
+  // Skipped toggle & collapsible advanced filter selects
+  const chkSkip = document.getElementById('chk-skip-match');
+  if (chkSkip) chkSkip.onchange = () => { ui.matchShowSkipped = chkSkip.checked; render(); };
+  const chkLow = document.getElementById('chk-low-match');
+  if (chkLow) chkLow.onchange = () => { ui.matchShowLowScore = chkLow.checked; render(); };
+  const chkHouseComp = document.getElementById('chk-house-show-company');
+  if (chkHouseComp) chkHouseComp.onchange = () => { ui.houseShowCompany = chkHouseComp.checked; render(); };
+  const chkCommGen = document.getElementById('chk-comm-show-general');
+  if (chkCommGen) chkCommGen.onchange = () => { ui.commShowGeneral = chkCommGen.checked; render(); };
+  [
+    ['sel-list-type-filter', 'listingTypeFilter'],
+    ['sel-list-park-filter', 'listingParkFilter'],
+    ['sel-dev-type-filter', 'devTypeFilter'],
+    ['sel-dev-park-filter', 'devParkFilter'],
+    ['sel-house-type-filter', 'houseTypeFilter'],
+    ['sel-house-park-filter', 'houseParkFilter'],
+  ].forEach(([elId, key]) => {
+    const selEl = document.getElementById(elId);
+    if (selEl) selEl.onchange = () => { ui[key] = selEl.value; render(); };
+  });
+
+  // Searches (with IME compositionstart/compositionend protection for Zhuyin/Cangjie)
+  [
+    ['search-sales', 'searchSales'],
+    ['search-dev-case', 'searchDev'],
+    ['search-dev-house', 'searchDevHouse'],
+    ['search-comm', 'searchComm'],
+    ['search-rel', 'searchRel'],
+  ].forEach(([elId, key]) => {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    let isComposing = false;
+    const commitSearch = () => {
+      const p = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length;
+      ui[key] = el.value;
+      render();
+      const ag = document.getElementById(elId);
+      if (ag) {
+        ag.focus();
+        try { ag.setSelectionRange(p, p); } catch (_) {}
+      }
+    };
+    el.addEventListener('compositionstart', () => { isComposing = true; });
+    el.addEventListener('compositionend', () => {
+      isComposing = false;
+      commitSearch();
+    });
+    el.oninput = (e) => {
+      if (isComposing || e?.isComposing) return;
+      commitSearch();
+    };
+  });
+
+  // Live bindings (auto-save)
+  document.querySelectorAll('[data-bind]').forEach((el) => {
+    const [col, id, field] = el.dataset.bind.split(':');
+    const apply = (rerender) => {
+      const rec = byId(db[col], id);
+      if (!rec) return;
+      rec[field] = el.type === 'number' ? (el.value === '' ? 0 : Number(el.value)) : el.value;
+      rec.updatedAt = nowIso();
+      if (col === 'houses' && ['city', 'district', 'addressRaw'].includes(field)) {
+        rec.addressKey = normalizeAddressKey(rec.city, rec.district, rec.addressRaw);
+      }
+      persist();
+      if (rerender) render();
+    };
+    if (el.tagName === 'SELECT' || el.type === 'date') el.onchange = () => apply(true);
+    else { el.oninput = () => apply(false); el.onblur = () => { if (['title', 'name', 'alias', 'ownerName', 'buildingRegNo', 'city', 'district', 'addressRaw', 'addressRange', 'priceAsk', 'competitorUrl'].includes(field)) render(); }; }
+  });
+
+  // Multi-phone live bindings (auto-save + auto-normalize phoneKey)
+  document.querySelectorAll('[data-phone-field]').forEach((el) => {
+    const field = el.dataset.phoneField;
+    const cid = el.dataset.cid;
+    const idx = Number(el.dataset.idx);
+    const updatePhone = (shouldRerender) => {
+      const c = getContact(cid);
+      if (!c || !Array.isArray(c.phones) || !c.phones[idx]) return;
+      if (field === 'label') {
+        c.phones[idx].label = el.value;
+      } else if (field === 'raw') {
+        c.phones[idx].raw = el.value;
+        c.phones[idx].phoneKey = normalizePhone(el.value);
+      }
+      c.updatedAt = nowIso();
+      persist();
+      if (shouldRerender) render();
+    };
+    if (el.tagName === 'SELECT') el.onchange = () => updatePhone(true);
+    else { el.oninput = () => updatePhone(false); el.onblur = () => updatePhone(true); }
+  });
+
+  // Calendar specialDates live bindings (auto-save)
+  document.querySelectorAll('[data-sdate-field]').forEach((el) => {
+    const field = el.dataset.sdateField;
+    const cid = el.dataset.cid;
+    const idx = Number(el.dataset.idx);
+    const updateSD = () => {
+      const c = getContact(cid);
+      if (!c || !Array.isArray(c.specialDates) || !c.specialDates[idx]) return;
+      c.specialDates[idx][field] = el.value;
+      c.updatedAt = nowIso();
+      persist();
+    };
+    if (el.type === 'date') el.onchange = updateSD;
+    else el.oninput = updateSD;
+  });
+
+  // DevCase multi competitorUrls live bindings (auto-save)
+  document.querySelectorAll('[data-dev-url-id]').forEach((el) => {
+    const dvId = el.dataset.devUrlId;
+    const idx = Number(el.dataset.devUrlIdx);
+    const updateUrl = (shouldRerender) => {
+      const dv = byId(db.devCases, dvId);
+      if (!dv) return;
+      if (!Array.isArray(dv.competitorUrls)) dv.competitorUrls = dv.competitorUrl ? [dv.competitorUrl] : [];
+      dv.competitorUrls[idx] = el.value;
+      dv.competitorUrl = dv.competitorUrls.map((u) => String(u || '').trim()).find(Boolean) || '';
+      dv.updatedAt = nowIso();
+      persist();
+      if (shouldRerender) render();
+    };
+    el.oninput = () => updateUrl(false);
+    el.onblur = () => updateUrl(true);
+  });
+
+  // Actions
+  document.querySelectorAll('[data-act]').forEach((btn) => {
+    btn.onclick = () => {
+      const a = btn.dataset.act;
+      if (a === 'toggle-today-view') { ui.todayView = btn.dataset.view; render(); }
+      else if (a === 'toggle-bucket') { ui.todayExpanded[btn.dataset.key] = !ui.todayExpanded[btn.dataset.key]; render(); }
+      else if (a === 'go-sales-match') { ui.tab = 'sales'; ui.salesSub = 'match'; ui.mobileDetailOpen = false; render(); }
+      else if (a === 'sales-sub') { ui.salesSub = btn.dataset.sub; ui.mobileDetailOpen = false; render(); }
+      else if (a === 'dev-sub') { ui.devSub = btn.dataset.sub; ui.mobileDetailOpen = false; render(); }
+      else if (a === 'match-role') { ui.matchRoleFilter = btn.dataset.val; render(); }
+      else if (a === 'match-src') { ui.matchSourceFilter = btn.dataset.val; render(); }
+      else if (a === 'list-src') { ui.listingSrcFilter = btn.dataset.val; render(); }
+      else if (a === 'list-st') { ui.listingStFilter = btn.dataset.val; render(); }
+      else if (a === 'dev-src') { ui.devSrcFilter = btn.dataset.val; render(); }
+      else if (a === 'dev-st') { ui.devStFilter = btn.dataset.val; render(); }
+      else if (a === 'rel-filter') { ui.relFilter = btn.dataset.val; render(); }
+      else if (a === 'sel-listing') { ui.selectedListingId = btn.dataset.id; ui.mobileDetailOpen = true; render(); }
+      else if (a === 'sel-demand') { ui.selectedDemandId = btn.dataset.id; ui.mobileDetailOpen = true; render(); }
+      else if (a === 'sel-dev') { ui.selectedDevId = btn.dataset.id; ui.mobileDetailOpen = true; render(); }
+      else if (a === 'sel-house') { ui.selectedHouseId = btn.dataset.id; ui.mobileDetailOpen = true; render(); }
+      else if (a === 'sel-comm') { ui.selectedCommId = btn.dataset.id; ui.mobileDetailOpen = true; render(); }
+      else if (a === 'sel-contact') { ui.selectedContactId = btn.dataset.id; ui.mobileDetailOpen = true; render(); }
+      else if (a === 'mobile-back') { ui.mobileDetailOpen = false; render(); }
+      else if (a === 'toggle-bottom-price') { ui.showBottomPrice = !ui.showBottomPrice; render(); }
+      else if (a === 'open-del-entity') { openDeleteEntityModal(btn.dataset.type, btn.dataset.id); }
+      else if (a === 'toggle-manual-role') {
+        const c = getContact(btn.dataset.cid);
+        const role = btn.dataset.role;
+        if (!c || !role || !SELF_SELECT_ROLES.includes(role)) return;
+        if (!Array.isArray(c.manualRoles)) c.manualRoles = [];
+        if (c.manualRoles.includes(role)) c.manualRoles = c.manualRoles.filter((x) => x !== role);
+        else c.manualRoles.push(role);
+        c.updatedAt = nowIso();
+        persist(`已更新「${c.name}」自選身份標籤`);
+        render();
+      } else if (a === 'add-dev-url') {
+        const dv = byId(db.devCases, btn.dataset.id);
+        if (!dv) return;
+        if (!Array.isArray(dv.competitorUrls)) dv.competitorUrls = dv.competitorUrl ? [dv.competitorUrl] : [];
+        dv.competitorUrls.push('');
+        dv.updatedAt = nowIso();
+        persist('已新增競品網址欄位');
+        render();
+      } else if (a === 'rm-dev-url') {
+        const dv = byId(db.devCases, btn.dataset.id);
+        if (!dv || !Array.isArray(dv.competitorUrls)) return;
+        dv.competitorUrls.splice(Number(btn.dataset.idx), 1);
+        dv.competitorUrl = dv.competitorUrls.map((u) => String(u || '').trim()).find(Boolean) || '';
+        dv.updatedAt = nowIso();
+        persist('已移除該組競品網址');
+        render();
+      } else if (a === 'open-comm-link-house') {
+        openCommLinkHouseModal(btn.dataset.id);
+      } else if (a === 'comm-unlink-house') {
+        const h = getHouse(btn.dataset.house);
+        if (!h) return;
+        h.communityId = '';
+        h.updatedAt = nowIso();
+        persist(`已解除「${h.title || h.id}」的社區關聯`);
+        render();
+      } else if (a === 'open-comm-link-contact') {
+        openCommLinkContactModal(btn.dataset.id);
+      } else if (a === 'comm-unlink-contact') {
+        const comm = getComm(btn.dataset.comm);
+        const cid = btn.dataset.contact;
+        if (!comm || !Array.isArray(comm.contactIds)) return;
+        comm.contactIds = comm.contactIds.filter((x) => x !== cid);
+        comm.updatedAt = nowIso();
+        persist('已移除該位社區窗口');
+        render();
+      } else if (a === 'toggle-listing-filter') {
+        ui.listingFilterOpen = !ui.listingFilterOpen;
+        render();
+      } else if (a === 'clear-listing-filter') {
+        ui.listingTypeFilter = '全部';
+        ui.listingParkFilter = '全部';
+        render();
+      } else if (a === 'toggle-dev-filter') {
+        ui.devFilterOpen = !ui.devFilterOpen;
+        render();
+      } else if (a === 'clear-dev-filter') {
+        ui.devTypeFilter = '全部';
+        ui.devParkFilter = '全部';
+        render();
+      } else if (a === 'toggle-house-filter') {
+        ui.houseFilterOpen = !ui.houseFilterOpen;
+        render();
+      } else if (a === 'clear-house-filter') {
+        ui.houseTypeFilter = '全部';
+        ui.houseParkFilter = '全部';
+        render();
+      } else if (a === 'open-contact-link-house') {
+        openContactLinkHouseModal(btn.dataset.id);
+      } else if (a === 'contact-unlink-house') {
+        const h = getHouse(btn.dataset.house);
+        const cid = btn.dataset.cid;
+        if (!h || !Array.isArray(h.owners)) return;
+        h.owners = h.owners.filter((o) => o.contactId !== cid);
+        h.updatedAt = nowIso();
+        persist('已移除該筆名下房屋關聯');
+        render();
+      } else if (a === 'open-contact-link-related') {
+        openContactLinkRelatedModal(btn.dataset.id);
+      } else if (a === 'contact-unlink-related') {
+        const c = getContact(btn.dataset.cid);
+        if (!c || !Array.isArray(c.relatedContacts)) return;
+        c.relatedContacts.splice(Number(btn.dataset.idx), 1);
+        c.updatedAt = nowIso();
+        persist('已移除該筆人脈關聯');
+        render();
+      } else if (a === 'open-contact-link-comm') {
+        openContactLinkCommModal(btn.dataset.id);
+      } else if (a === 'apply-house-comm') {
+        const h = getHouse(btn.dataset.house);
+        const cm = getComm(btn.dataset.comm);
+        if (!h || !cm) return;
+        h.communityId = cm.id;
+        h.updatedAt = nowIso();
+        persist(`已將「${getHouseDisplayTitle(h)}」關聯至社區「${cm.title}」`);
+        render();
+      } else if (a === 'toggle-listing-lock') {
+        const l = getListing(btn.dataset.id);
+        if (!l) return;
+        l.priceLocked = Boolean(btn.checked);
+        l.updatedAt = nowIso();
+        persist(l.priceLocked ? '🔒 已鎖定開價與到期日（總表同步不會覆蓋）' : '已解除手動鎖定');
+        render();
+      }
+      else if (a === 'add-special-date') {
+        const c = getContact(btn.dataset.id);
+        if (!c) return;
+        if (!Array.isArray(c.specialDates)) c.specialDates = [];
+        c.specialDates.push({ date: todayStr(), note: '' });
+        c.updatedAt = nowIso();
+        persist('已新增日期欄位，請點選日曆並填寫備註'); render();
+      } else if (a === 'rm-special-date') {
+        const c = getContact(btn.dataset.cid);
+        if (!c || !Array.isArray(c.specialDates)) return;
+        c.specialDates.splice(Number(btn.dataset.idx), 1);
+        c.updatedAt = nowIso();
+        persist('已移除該筆日期'); render();
+      }
+      else if (a === 'add-contact-phone') {
+        const c = getContact(btn.dataset.id);
+        if (!c) return;
+        if (!Array.isArray(c.phones)) c.phones = [];
+        c.phones.push({ label: c.phones.length ? '公司' : '手機', raw: '', phoneKey: '' });
+        c.updatedAt = nowIso();
+        persist('已新增電話欄位'); render();
+      } else if (a === 'rm-contact-phone') {
+        const c = getContact(btn.dataset.cid);
+        if (!c || !Array.isArray(c.phones)) return;
+        c.phones.splice(Number(btn.dataset.idx), 1);
+        c.updatedAt = nowIso();
+        persist('已移除該支電話'); render();
+      } else if (a === 'copy-phone') {
+        const val = btn.dataset.val || '';
+        navigator.clipboard?.writeText(val).catch(() => {});
+        showToast(`已複製電話：${val}`);
+      }
+      else if (a === 'snooze-rem') {
+        const r = byId(db.reminders, btn.dataset.id);
+        if (!r) return;
+        const days = Number(btn.dataset.days);
+        r.dueDate = addDays(todayStr(), days);
+        r.snoozeCount = (r.snoozeCount || 0) + 1;
+        r.updatedAt = nowIso();
+        syncReminderToCalendar('upsert', r);
+        const msg = days > 3
+          ? `已延後至 ${r.dueDate}（超出今日 3 天視窗，已保留於「排程／下週」區・第 ${r.snoozeCount} 次）`
+          : `已延後至 ${r.dueDate}（第 ${r.snoozeCount} 次・未完成）`;
+        persist(msg);
+        render();
+      } else if (a === 'batch-snooze-overdue') {
+        const f = computeTodayFeed();
+        f.overdueLens.forEach((o) => {
+          const r = byId(db.reminders, o.id);
+          if (r) {
+            r.dueDate = addDays(todayStr(), 1);
+            r.snoozeCount = (r.snoozeCount || 0) + 1;
+            r.updatedAt = nowIso();
+            syncReminderToCalendar('upsert', r);
+          }
+        });
+        persist('已將逾期提醒批次延至明天'); render();
+      } else if (a === 'complete-rem') { openCompleteReminderModal(btn.dataset.id); }
+      else if (a === 'open-edit-rem') { openEditReminderModal(btn.dataset.id); }
+      else if (a === 'del-rem') {
+        if (btn.dataset.armed !== '1') {
+          btn.dataset.armed = '1';
+          btn.textContent = '再點確認刪除';
+          btn.className = 'px-2 py-1 rounded-lg text-xs font-bold bg-[var(--error)] text-white';
+          return;
+        }
+        const rid = btn.dataset.id;
+        const idx = db.reminders.findIndex((x) => x.id === rid);
+        if (idx === -1) return;
+        const [removedRem] = db.reminders.splice(idx, 1);
+        if (removedRem) syncReminderToCalendar('delete', removedRem);
+        persist('已刪除該筆待辦');
+        render();
+      }
+      else if (a === 'reopen-rem') {
+        const r = byId(db.reminders, btn.dataset.id);
+        if (!r) return;
+        r.status = 'open';
+        r.completedAt = null;
+        r.updatedAt = nowIso();
+        if (r.dueDate) syncReminderToCalendar('upsert', r);
+        persist('已將待辦復原為進行中');
+        render();
+      }
+      else if (a === 'jump-entity') {
+        const t = btn.dataset.type, id = btn.dataset.id;
+        if (t === 'demand') {
+          ui.selectedDemandId = id;
+          openEditDemandModal(id);
+          return;
+        }
+        if (t === 'listing') { ui.tab = 'sales'; ui.salesSub = 'listing'; ui.selectedListingId = id; }
+        else if (t === 'match') { ui.tab = 'sales'; ui.salesSub = 'match'; }
+        else if (t === 'devCase') { ui.tab = 'dev'; ui.devSub = 'devCase'; ui.selectedDevId = id; }
+        else if (t === 'house') {
+          ui.selectedHouseId = id;
+          if (btn.dataset.mode === 'modal') {
+            openHouseMasterModal(id);
+            return;
+          }
+          const linkedDev = db.devCases.find((d) => d.houseId === id);
+          if (linkedDev) {
+            ui.tab = 'dev'; ui.devSub = 'devCase'; ui.selectedDevId = linkedDev.id;
+          } else {
+            const linkedListing = db.listings.find((l) => l.houseId === id);
+            if (linkedListing) {
+              ui.tab = 'sales'; ui.salesSub = 'listing'; ui.selectedListingId = linkedListing.id;
+            } else {
+              openHouseMasterModal(id);
+              return;
+            }
+          }
+        }
+        else if (t === 'community') {
+          const targetC = getComm(id);
+          if (targetC && !isActiveManagedCommunity(targetC)) ui.commShowGeneral = true;
+          ui.tab = 'dev'; ui.devSub = 'comm'; ui.selectedCommId = id;
+        }
+        else if (t === 'contact') { ui.tab = 'rel'; ui.selectedContactId = id; }
+        ui.mobileDetailOpen = true; render();
+      } else if (a === 'set-match-stage') {
+        const m = ensureMatchRecord(btn.dataset.listing, btn.dataset.demand);
+        m.stage = btn.dataset.stage; m.updatedAt = nowIso();
+        const l = getListing(m.listingId), d = getDemand(m.demandId), h = getHouse(l?.houseId), b = getContact(d?.buyerContactId);
+        db.activityLogs.push({ id: genId('AL'), date: todayStr(), type: m.stage === '已帶看' ? '買方帶看' : '電話／LINE', direction: '主動聯繫', note: `【配對：${b?.name} ⇄ ${h?.title}】階段變更為「${m.stage}」`, contactIds: d ? [d.buyerContactId] : [], houseId: l?.houseId || '', communityId: h?.communityId || '', listingId: m.listingId || '', refType: 'match', refId: m.id, isSystem: false, createdAt: nowIso() });
+        if (m.stage === '已帶看') {
+          const dk = `match:${m.id}:viewing_feedback`;
+          if (!db.reminders.some((r) => r.status === 'open' && r.dedupKey === dk)) {
+            const newRem = { id: genId('R'), sourceType: 'match', sourceId: m.id, kind: 'viewing_feedback', dedupKey: dk, title: `${h?.title}：收集 ${b?.name} 帶看回饋`, dueDate: addDays(todayStr(), 1), dueTime: '', gcalEventId: '', contactIds: [d.buyerContactId], isContractObligation: false, status: 'open', snoozeCount: 0, originLogId: '', completedAt: null, createdAt: nowIso(), updatedAt: nowIso() };
+            db.reminders.push(newRem);
+            syncReminderToCalendar('upsert', newRem);
+          }
+        }
+        persist(`已標記「${m.stage}」`); render();
+      } else if (a === 'set-listing-source') {
+        const l = getListing(btn.dataset.id);
+        const nextSrc = btn.dataset.val;
+        if (l && LISTING_SOURCES.includes(nextSrc)) {
+          l.source = nextSrc;
+          if (nextSrc === '個人') l.sourceRefId = '';
+          l.updatedAt = nowIso();
+          persist(`已將案件來源設為「${nextSrc}案」`);
+          render();
+        }
+      } else if (a === 'set-dev-tl-filter') {
+        ui.devTimelineFilter = btn.dataset.val || 'all';
+        render();
+      } else if (a === 'set-listing-tl-filter') {
+        ui.listingTimelineFilter = btn.dataset.val || 'all';
+        render();
+      } else if (a === 'open-comm-link-comm') {
+        openCommLinkCommModal(btn.dataset.id);
+      } else if (a === 'comm-unlink-comm') {
+        const cA = getComm(btn.dataset.comm);
+        const cB = getComm(btn.dataset.target);
+        if (cA && Array.isArray(cA.relatedCommunityIds)) {
+          cA.relatedCommunityIds = cA.relatedCommunityIds.filter((x) => x !== btn.dataset.target);
+          cA.updatedAt = nowIso();
+        }
+        if (cB && Array.isArray(cB.relatedCommunityIds)) {
+          cB.relatedCommunityIds = cB.relatedCommunityIds.filter((x) => x !== btn.dataset.comm);
+          cB.updatedAt = nowIso();
+        }
+        persist('已移除社區／單位雙向關聯');
+        render();
+      } else if (a === 'open-share-preview') { openSharePreviewModal(btn.dataset.id); }
+      else if (a === 'open-price-change') { openPriceChangeModal(btn.dataset.id); }
+      else if (a === 'open-offer-modal') { openOfferModal(btn.dataset.listing, btn.dataset.demand); }
+      else if (a === 'open-letter-modal') { openLetterModal(btn.dataset.id); }
+      else if (a === 'open-promote-dev') { openPromoteDevModal(btn.dataset.id); }
+      else if (a === 'quick-log') { openQuickLogModal(btn.dataset.type, btn.dataset.id); }
+      else if (a === 'attach-log-contact') { openAttachContactToLogModal(btn.dataset.id); }
+      else if (a === 'open-quick-import') { openQuickImportModal(btn.dataset.target); }
+      else if (a === 'open-master-sync') { openMasterExcelSyncModal(); }
+      else if (a === 'open-new-house') { openNewHouseModal(); }
+      else if (a === 'open-new-contact') { openNewContactModal(); }
+      else if (a === 'open-new-dev') {
+        openNewDevModal();
+      } else if (a === 'open-new-comm') {
+        const id = genId('M');
+        db.communities.unshift({ id, title: `新社區 #${db.communities.length + 1}`, entityType: '社區大樓', aliases: [], district: '中山區', addressRange: '', shift: '日／夜班', mailDrop: '可投信', contactIds: [], relatedCommunityIds: [], totalUnits: 0, builtYear: '', priceRangeNote: '', status: '一般社區', note: '', createdAt: nowIso(), updatedAt: nowIso(), archivedAt: null });
+        ui.selectedCommId = id; ui.mobileDetailOpen = true; persist('已新增社區／單位'); render();
+      } else if (a === 'open-new-listing') {
+        openNewListingModal();
+      } else if (a === 'open-new-demand') {
+        openNewDemandModal(btn.dataset.cid || '');
+      } else if (a === 'open-add-owner') {
+        openAddOwnerModal(btn.dataset.house);
+      } else if (a === 'rm-owner') {
+        const h = getHouse(btn.dataset.house);
+        if (h) { h.owners.splice(Number(btn.dataset.idx), 1); h.updatedAt = nowIso(); persist('已移除屋主關聯'); render(); }
+      } else if (a === 'open-add-house-related') {
+        openAddHouseRelatedModal(btn.dataset.house);
+      } else if (a === 'rm-house-related') {
+        const h = getHouse(btn.dataset.house);
+        if (h && Array.isArray(h.relatedContacts)) { h.relatedContacts.splice(Number(btn.dataset.idx), 1); h.updatedAt = nowIso(); persist('已移除房屋相關人'); render(); }
+      }
+    };
+  });
+}

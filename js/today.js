@@ -1,0 +1,441 @@
+// C.C.LIN.房仲作業系統 v1.0.20 — 今日工作台（computeTodayFeed / renderToday / 提醒卡片與提醒編輯彈窗）
+
+// =========================================================================
+// 6. Today Dashboard Pipeline (Spec Section 5.4 — STRICT ORDER!)
+// =========================================================================
+function computeTodayFeed() {
+  const today = todayStr();
+  const dynamicMatches = evaluateDynamicMatches();
+  const uncontactedMatches = dynamicMatches.filter((m) => m.stage === '未通知' && m.score >= 70);
+
+  // Step 1: Collect open Reminders + auto-ensure expiring contract alerts (≤14 days)
+  const candidates = db.reminders.filter((r) => r.status === 'open').map((r) => ({ ...r }));
+  db.listings.forEach((l) => {
+    if (l.source === '個人' && ['銷售中', '收斡議價中'].includes(l.status) && l.contractEnd) {
+      const d = diffDaysFromToday(l.contractEnd);
+      if (d !== null && d <= 14) {
+        const dk = `listing:${l.id}:contract_expiring`;
+        if (!candidates.some((c) => c.dedupKey === dk)) {
+          const h = getHouse(l.houseId);
+          candidates.push({
+            id: `AUTO_EXP_${l.id}`,
+            sourceType: 'listing', sourceId: l.id, kind: 'contract_expiring',
+            dedupKey: dk,
+            title: `${h?.title || l.id}：委託 ${d < 0 ? `已逾期 ${Math.abs(d)} 天` : `${d} 天後到期`}`,
+            dueDate: l.contractEnd,
+            contactIds: (h?.owners || []).map((o) => o.contactId),
+            isContractObligation: true, status: 'open', snoozeCount: 0, isVirtual: true,
+          });
+        }
+      }
+    }
+  });
+
+  // Step 2: Permission Filter FIRST (BEFORE priority ranking!)
+  const suppressedDndCount = [];
+  const permitted = [];
+  candidates.forEach((r) => {
+    const contacts = (r.contactIds || []).map(getContact).filter(Boolean);
+    const isDnd = contacts.some((c) => c.contactPermission === '明確拒聯');
+    const isPaused = contacts.some((c) => c.contactPermission === '暫停聯繫');
+    if (isDnd) {
+      if (r.isContractObligation) {
+        r._dndContractWarn = true;
+        permitted.push(r);
+      } else {
+        suppressedDndCount.push(r);
+      }
+      return;
+    }
+    if (isPaused && ['vip_care', 'birthday', 'price_drop_notify'].includes(r.kind)) {
+      return;
+    }
+    permitted.push(r);
+  });
+
+  // Step 3: Dedup by dedupKey & higher-priority suppression
+  const seenKeys = new Set();
+  const deduped = [];
+  permitted.forEach((r) => {
+    if (seenKeys.has(r.dedupKey)) return;
+    seenKeys.add(r.dedupKey);
+    deduped.push(r);
+  });
+
+  // Identify buyers who already have a P0 Match reminder due <= today
+  const p0BuyerIds = new Set();
+  deduped.forEach((r) => {
+    const diff = diffDaysFromToday(r.dueDate);
+    if (diff !== null && diff <= 1 && r.sourceType === 'match' && ['offer_followup', 'viewing_today', 'viewing_feedback'].includes(r.kind)) {
+      (r.contactIds || []).forEach((cid) => p0BuyerIds.add(cid));
+    }
+  });
+
+  const finalItems = [];
+  let convergedCount = 0;
+  deduped.forEach((r) => {
+    // Assign Priority P0-P3
+    const diff = diffDaysFromToday(r.dueDate) ?? 0;
+    let priority = 'P2';
+    if (['offer_followup', 'viewing_feedback', 'contract_expiring'].includes(r.kind) || (r.kind === 'viewing_today' && diff <= 1)) {
+      priority = 'P0';
+    } else if (['price_drop_notify', 'owner_report', 'demand_check', 'manual'].includes(r.kind)) {
+      priority = 'P1';
+    } else if (r.kind === 'dev_followup') {
+      const dv = getDevCase(r.sourceId);
+      priority = (dv && dv.status === 'A・重點開發') ? 'P1' : 'P2';
+    } else if (['letter_next_round', 'community_visit'].includes(r.kind)) {
+      priority = 'P2';
+    } else if (['vip_care', 'birthday'].includes(r.kind)) {
+      priority = 'P3';
+    }
+
+    // Suppress routine P1 demand_check if same buyer has P0 match task today
+    if (r.kind === 'demand_check' && diff <= 0 && (r.contactIds || []).some((cid) => p0BuyerIds.has(cid))) {
+      convergedCount++;
+      return;
+    }
+
+    // Only show due <= 3 days in Today view (future items stay out of today noise)
+    finalItems.push({ ...r, priority, diff });
+  });
+
+  // Unique active Today items (overdue or due <= 0 for today count; keep upcoming 1-3d in priority view)
+  const pOrder = { P0: 0, P1: 1, P2: 2, P3: 3 };
+  finalItems.sort((a, b) => (pOrder[a.priority] - pOrder[b.priority]) || (a.diff - b.diff));
+
+  // P0 display window MUST be evaluated by event kind (never a single diff <= 1 cap!)
+  const isP0Visible = (x) => {
+    if (x.priority !== 'P0') return false;
+    if (x.kind === 'contract_expiring') return x.diff <= 14;
+    if (x.kind === 'viewing_today') return x.diff <= 1;
+    if (x.kind === 'offer_followup') return x.diff <= 1;
+    if (x.kind === 'viewing_feedback') return x.diff <= 0;
+    return x.diff <= 1;
+  };
+
+  const buckets = {
+    P0: finalItems.filter(isP0Visible),
+    P1: finalItems.filter((x) => x.priority === 'P1' && x.diff <= 3),
+    P2: finalItems.filter((x) => x.priority === 'P2' && x.diff <= 3),
+    P3: finalItems.filter((x) => x.priority === 'P3' && x.diff <= 3),
+  };
+  const overdueLens = finalItems.filter((x) => x.diff < 0).sort((a, b) => (pOrder[a.priority] - pOrder[b.priority]) || (a.diff - b.diff));
+  // Unique count across buckets (each Reminder counted ONCE)
+  const uniqueIds = new Set([...buckets.P0, ...buckets.P1, ...buckets.P2, ...buckets.P3].map((x) => x.id));
+  // Items scheduled beyond the 3-day Today window (e.g. snoozed via「下週」+7d)
+  const upcomingItems = finalItems
+    .filter((x) => !uniqueIds.has(x.id) && x.diff > 0)
+    .sort((a, b) => (a.diff - b.diff) || (pOrder[a.priority] - pOrder[b.priority]));
+
+  return {
+    buckets,
+    overdueLens,
+    upcomingItems,
+    uniqueTotalCount: uniqueIds.size,
+    uncontactedMatches,
+    suppressedDndCount: suppressedDndCount.length,
+    convergedCount,
+  };
+}
+
+// =========================================================================
+// 7. Render: 1. 今日 (Dashboard)
+// =========================================================================
+function renderReminderCard(r) {
+  const due = dueBadge(r.dueDate);
+  const stale = (r.snoozeCount || 0) >= 3;
+  const pCls = r.priority === 'P0' ? 'tint-error' : r.priority === 'P1' ? 'tint-warning' : r.priority === 'P2' ? 'tint-primary' : 'tint-muted';
+  const srcLabel = {
+    match: '配對', listing: '庫存', demand: '買方需求', devCase: '開發單', community: '社區', contact: '關係', standalone: '雜項',
+  }[r.sourceType] || '任務';
+
+  return `
+    <div class="bg-[var(--card)] border ${r.priority === 'P0' ? 'border-error-soft' : 'border-[var(--border)]'} rounded-xl p-3 space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-1.5">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="px-2 py-0.5 rounded-full text-xs font-bold ${pCls}">${r.priority}</span>
+          <span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-muted">${srcLabel}</span>
+          <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${due.cls}">${esc(due.text)}</span>
+          ${r.diff > 3 && r.dueDate ? `<span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-primary">📅 ${esc(r.dueDate)}</span>` : ''}
+          ${r.dueTime ? `<span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-primary">⏰ ${esc(r.dueTime)}</span>` : (r.dueDate ? `<span class="px-2 py-0.5 rounded-full text-xs font-medium tint-muted" title="未指定時間，同步至 Google 行事曆預設 21:00–21:30">🌙 21:00</span>` : '')}
+          ${r.gcalEventId ? `<span class="px-1.5 py-0.5 rounded-full text-[11px] font-semibold tint-success" title="已同步至「CRM 待辦」副行事曆">📆</span>` : ''}
+          ${r._dndContractWarn ? `<span class="px-2 py-0.5 rounded-full text-xs font-bold tint-error">⚠ 契約義務／對方拒聯</span>` : ''}
+        </div>
+        ${r.snoozeCount > 0 ? `<span class="text-xs text-[var(--muted-foreground)]">已延 ${r.snoozeCount} 次</span>` : ''}
+      </div>
+      <div class="text-sm font-bold leading-snug">${esc(r.title)}</div>
+      ${stale ? `
+        <div class="px-2.5 py-1.5 rounded-lg tint-warning text-xs">
+          💡 已連續延後 ${r.snoozeCount} 次：建議評估是否改為「暫緩」、調整條件或結案，避免假待辦累積。
+        </div>
+      ` : ''}
+      <div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--card-border)]">
+        <button data-act="complete-rem" data-id="${r.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">完成回寫</button>
+        ${!r.isVirtual ? `
+          <button data-act="snooze-rem" data-id="${r.id}" data-days="1" class="px-2 py-1 rounded-lg text-xs border border-[var(--border)] hover:border-[var(--primary)]">明天</button>
+          <button data-act="snooze-rem" data-id="${r.id}" data-days="3" class="px-2 py-1 rounded-lg text-xs border border-[var(--border)] hover:border-[var(--primary)]">3天</button>
+          <button data-act="snooze-rem" data-id="${r.id}" data-days="7" class="px-2 py-1 rounded-lg text-xs border border-[var(--border)] hover:border-[var(--primary)]">下週</button>
+          <button data-act="open-edit-rem" data-id="${r.id}" class="px-2 py-1 rounded-lg text-xs font-semibold border border-[var(--border)] text-[var(--muted-foreground)] hover:border-[var(--primary)] hover:text-[var(--primary)]">編輯</button>
+          <button data-act="del-rem" data-id="${r.id}" class="px-2 py-1 rounded-lg text-xs font-semibold btn-danger-outline">刪除</button>
+        ` : ''}
+        ${r.sourceType !== 'standalone' ? `
+          <button data-act="jump-entity" data-type="${r.sourceType}" data-id="${r.sourceId}" class="px-2 py-1 rounded-lg text-xs font-semibold text-[var(--primary)] hover:underline ml-auto">前往對象 →</button>
+        ` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function renderBucket(key, title, items, cap) {
+  if (!items.length) return '';
+  const expanded = cap === null || ui.todayExpanded[key];
+  const shown = expanded ? items : items.slice(0, cap);
+  const hiddenCount = items.length - shown.length;
+  return `
+    <section class="space-y-2">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="font-bold text-sm">${title}</h3>
+        <span class="text-xs text-[var(--muted-foreground)]">${items.length} 筆</span>
+      </div>
+      <div class="space-y-2">${shown.map(renderReminderCard).join('')}</div>
+      ${hiddenCount > 0 ? `<button data-act="toggle-bucket" data-key="${key}" class="w-full py-2 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">展開其餘 ${hiddenCount} 筆</button>` : (cap !== null && items.length > cap ? `<button data-act="toggle-bucket" data-key="${key}" class="w-full py-1.5 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]">收合清單</button>` : '')}
+    </section>
+  `;
+}
+
+function renderToday() {
+  const f = computeTodayFeed();
+  const fullMatches = f.uncontactedMatches.filter((m) => m.role === '全泡').length;
+  const doneReminders = (db.reminders || [])
+    .filter((r) => r.status === 'done')
+    .sort((a, b) => String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || '')));
+  const fmtDoneTime = (iso) => {
+    if (!iso) return '—';
+    try { return new Date(iso).toLocaleString('zh-TW', { hour12: false }); } catch (_) { return String(iso).slice(0, 16).replace('T', ' '); }
+  };
+
+  return `
+    <div class="space-y-4">
+      <!-- KPI Bar -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
+          <div class="text-xs text-[var(--muted-foreground)]">急件</div>
+          <div class="text-2xl font-bold mt-0.5 tabular-nums ${f.buckets.P0.length ? 'text-[var(--error)]' : ''}">${f.buckets.P0.length}</div>
+        </div>
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
+          <div class="text-xs text-[var(--muted-foreground)]">待辦總數</div>
+          <div class="text-2xl font-bold mt-0.5 tabular-nums">${f.uniqueTotalCount}</div>
+        </div>
+        <button data-act="toggle-today-view" data-view="${ui.todayView === 'overdue' ? 'priority' : 'overdue'}" class="text-left bg-[var(--card)] border ${ui.todayView === 'overdue' ? 'border-[var(--error)]' : 'border-[var(--border)]'} rounded-xl p-3 card-hover">
+          <div class="text-xs text-[var(--muted-foreground)]">已逾期</div>
+          <div class="text-2xl font-bold mt-0.5 tabular-nums ${f.overdueLens.length ? 'text-[var(--warning)]' : ''}">${f.overdueLens.length}</div>
+        </button>
+        <button data-act="go-sales-match" class="text-left bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 card-hover">
+          <div class="text-xs text-[var(--muted-foreground)]">新配對</div>
+          <div class="text-2xl font-bold mt-0.5 tabular-nums text-[var(--primary)]">${f.uncontactedMatches.length}</div>
+        </button>
+      </div>
+
+      <!-- Filter & Status Bar -->
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="inline-flex bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5 overflow-x-auto no-scrollbar max-w-full">
+          <button data-act="toggle-today-view" data-view="priority" class="px-3 py-1 rounded-md font-semibold whitespace-nowrap ${ui.todayView === 'priority' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">全部待辦</button>
+          <button data-act="toggle-today-view" data-view="overdue" class="px-3 py-1 rounded-md font-semibold whitespace-nowrap ${ui.todayView === 'overdue' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">已逾期 (${f.overdueLens.length})</button>
+          <button data-act="toggle-today-view" data-view="upcoming" class="px-3 py-1 rounded-md font-semibold whitespace-nowrap ${ui.todayView === 'upcoming' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">下週排程 (${f.upcomingItems.length})</button>
+          <button data-act="toggle-today-view" data-view="done" class="px-3 py-1 rounded-md font-semibold whitespace-nowrap ${ui.todayView === 'done' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">已完成 (${doneReminders.length})</button>
+        </div>
+        <div class="flex flex-wrap gap-2 text-[var(--muted-foreground)]">
+          ${f.suppressedDndCount ? `<span class="px-2 py-0.5 rounded-full tint-error">已略過 ${f.suppressedDndCount} 筆拒聯客戶</span>` : ''}
+          ${f.convergedCount ? `<span class="px-2 py-0.5 rounded-full tint-primary">已合併 ${f.convergedCount} 筆重複提醒</span>` : ''}
+        </div>
+      </div>
+
+      <!-- Quick standalone chore -->
+      <form id="form-standalone-rem" class="flex flex-wrap sm:flex-nowrap items-center gap-2">
+        <input id="inp-standalone-rem" type="text" placeholder="新增待辦事項..." class="flex-1 min-w-[180px] bg-[var(--card)]" />
+        <input id="inp-standalone-date" type="date" value="${todayStr()}" title="到期日" class="w-36 bg-[var(--card)] shrink-0" />
+        <input id="inp-standalone-time" type="time" title="指定時間（選填・未填預設 21:00）" class="w-28 bg-[var(--card)] shrink-0" />
+        <button type="submit" class="px-3.5 py-2 rounded-lg text-xs font-bold bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] shrink-0 whitespace-nowrap">＋ 加入</button>
+      </form>
+
+      ${ui.todayView === 'overdue' ? `
+        <section class="space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-bold text-sm">已逾期項目</h3>
+            ${f.overdueLens.length ? `<button data-act="batch-snooze-overdue" class="px-2.5 py-1 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">全部延至明天</button>` : ''}
+          </div>
+          ${f.overdueLens.length === 0
+            ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-6 text-center text-xs text-[var(--muted-foreground)]">目前沒有逾期的事。</div>`
+            : renderBucket('OV', '最急逾期項目', f.overdueLens, 3)}
+        </section>
+      ` : ui.todayView === 'upcoming' ? `
+        <section class="space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-bold text-sm">📅 下週排程（共 ${f.upcomingItems.length} 筆）</h3>
+          </div>
+          ${f.upcomingItems.length === 0
+            ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-6 text-center text-xs text-[var(--muted-foreground)]">目前沒有下週排程待辦。按「下週」延後後會保留在這裡。</div>`
+            : `<div class="space-y-2">${f.upcomingItems.map(renderReminderCard).join('')}</div>`}
+        </section>
+      ` : ui.todayView === 'done' ? `
+        <section class="space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-bold text-sm">✓ 已完成待辦（共 ${doneReminders.length} 筆）</h3>
+          </div>
+          ${doneReminders.length === 0
+            ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-6 text-center text-xs text-[var(--muted-foreground)]">目前尚無已完成的待辦事項。</div>`
+            : `
+              <div class="space-y-2">
+                ${doneReminders.map((r) => {
+                  const cNames = (r.contactIds || []).map((cid) => getContact(cid)?.name).filter(Boolean).join('、');
+                  const canJump = r.sourceType && r.sourceType !== 'standalone' && r.sourceId;
+                  return `
+                    <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div class="space-y-1 min-w-0">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class="px-2 py-0.5 rounded-full text-[11px] font-bold tint-success shrink-0">✓ 已完成</span>
+                          <span class="font-bold text-sm text-[var(--foreground)] break-words">${esc(r.title)}</span>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--muted-foreground)]">
+                          <span>原到期日：${esc(r.dueDate || '—')}</span>
+                          <span>完成時間：${esc(fmtDoneTime(r.completedAt || r.updatedAt))}</span>
+                          ${cNames ? `<span>對象：${esc(cNames)}</span>` : ''}
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                        ${canJump ? `<button type="button" data-act="jump-entity" data-type="${esc(r.sourceType)}" data-id="${esc(r.sourceId)}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] whitespace-nowrap">前往對象 →</button>` : ''}
+                        <button type="button" data-act="reopen-rem" data-id="${esc(r.id)}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] whitespace-nowrap">↩ 復原為待辦</button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
+        </section>
+      ` : `
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+          <div class="lg:col-span-2 space-y-5">
+            ${renderBucket('P0', '急件｜馬上處理', f.buckets.P0, null)}
+
+            ${f.uncontactedMatches.length ? `
+              <div class="bg-[var(--card)] border border-primary-soft rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2">
+                <div class="space-y-0.5">
+                  <div class="font-bold text-sm text-[var(--primary)]">⇄ 目前有 ${f.uncontactedMatches.length} 筆未通知配對</div>
+                  <div class="text-xs text-[var(--muted-foreground)]">含 ${fullMatches} 筆全泡（雙邊）機會</div>
+                </div>
+                <button data-act="go-sales-match" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0">前往配對 →</button>
+              </div>
+            ` : ''}
+
+            ${renderBucket('P1', '重要｜今日推進', f.buckets.P1, 6)}
+            ${renderBucket('P2', '開發與社區', f.buckets.P2, 3)}
+            ${renderBucket('P3', '客戶關懷', f.buckets.P3, 3)}
+            ${renderBucket('UP', '📅 下週排程', f.upcomingItems, 3)}
+          </div>
+
+          <!-- Side summary: Coexistence Conflicts & Active Stats -->
+          <aside class="space-y-3">
+            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2">
+              <div class="font-bold text-sm">目前總覽</div>
+              <div class="grid grid-cols-2 gap-2 text-xs">
+                <div class="p-2 rounded-lg bg-[var(--background)]">在售庫存 <b>${db.listings.filter((l) => ['銷售中', '收斡議價中'].includes(l.status)).length}</b></div>
+                <div class="p-2 rounded-lg bg-[var(--background)]">進行中買方 <b>${db.buyerDemands.filter((d) => ['急尋積極', '正常看屋'].includes(d.status)).length}</b></div>
+                <div class="p-2 rounded-lg bg-[var(--background)]">開發追蹤 <b>${db.devCases.filter((d) => !['已簽回', '結案／無意願'].includes(d.status)).length}</b></div>
+                <div class="p-2 rounded-lg bg-[var(--background)]">人脈總數 <b>${db.contacts.length}</b></div>
+              </div>
+            </div>
+            ${db.houses.map((h) => renderConflictBanner(h.id)).filter(Boolean).join('')}
+          </aside>
+        </div>
+      `}
+    </div>
+  `;
+}
+
+
+function openCompleteReminderModal(remId) {
+  const r = byId(db.reminders, remId);
+  if (!r) return;
+  if (r.kind === 'letter_next_round' && r.sourceType === 'devCase') { openLetterModal(r.sourceId); return; }
+  openModal(`
+    <form id="f-comp" class="space-y-3">
+      <div class="flex items-center justify-between"><h3 class="font-bold text-base">完成任務並回寫原始資料</h3><button type="button" id="m-close">✕</button></div>
+      <div class="text-xs font-bold">${esc(r.title)}</div>
+      <label class="text-xs space-y-1 block"><span>完成備註（寫入統一 ActivityLog）</span><textarea id="cm-note" rows="3" placeholder="例：已通話確認，下次一週後再聯繫..." required></textarea></label>
+      <label class="text-xs space-y-1 block"><span>自動排下次提醒（天數後，留空或 0 不排）</span><input id="cm-next" type="number" value="${r.kind === 'vip_care' ? 60 : r.kind === 'owner_report' ? 7 : 0}" /></label>
+      <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">標記完成並寫入 ActivityLog</button>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('f-comp').onsubmit = (e) => {
+    e.preventDefault();
+    const note = document.getElementById('cm-note').value.trim();
+    const logId = genId('AL');
+    const houseId = r.sourceType === 'listing' ? getListing(r.sourceId)?.houseId : r.sourceType === 'devCase' ? getDevCase(r.sourceId)?.houseId : '';
+    db.activityLogs.push({ id: logId, date: todayStr(), type: r.kind === 'vip_care' ? '節日問候／行情' : '電話／LINE', direction: '主動聯繫', note: `【完成提醒】${note}`, contactIds: r.contactIds || [], houseId: houseId || '', refType: r.sourceType, refId: r.sourceId, isSystem: false, createdAt: nowIso() });
+    const completedSnap = { ...r };
+    r.status = 'done'; r.completedAt = nowIso(); r.updatedAt = nowIso(); r.gcalEventId = '';
+    syncReminderToCalendar('delete', completedSnap);
+    const nextDays = Number(document.getElementById('cm-next').value) || 0;
+    if (nextDays > 0 && r.sourceType !== 'standalone') {
+      const nextRem = { id: genId('R'), sourceType: r.sourceType, sourceId: r.sourceId, kind: r.kind, dedupKey: r.dedupKey, title: r.title, dueDate: addDays(todayStr(), nextDays), dueTime: r.dueTime || '', gcalEventId: '', contactIds: r.contactIds || [], isContractObligation: r.isContractObligation, status: 'open', snoozeCount: 0, originLogId: logId, completedAt: null, createdAt: nowIso(), updatedAt: nowIso() };
+      db.reminders.push(nextRem);
+      syncReminderToCalendar('upsert', nextRem);
+    }
+    closeModal();
+    persist('已完成任務並回寫 ActivityLog');
+    render();
+  };
+}
+
+function openEditReminderModal(remId) {
+  const r = byId(db.reminders, remId);
+  if (!r) return;
+  openModal(`
+    <form id="f-edit-rem" class="space-y-3">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-base">✏ 編輯進行中待辦</h3>
+        <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)]">✕</button>
+      </div>
+      <label class="text-xs space-y-1 block">
+        <span class="font-semibold">待辦標題／內容</span>
+        <input id="er-title" type="text" value="${esc(r.title || '')}" required />
+      </label>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <label class="text-xs space-y-1 block">
+          <span class="font-semibold">到期日期</span>
+          <input id="er-due" type="date" value="${esc(r.dueDate || todayStr())}" required />
+        </label>
+        <label class="text-xs space-y-1 block">
+          <span class="font-semibold">指定時間（選填・未填預設 21:00）</span>
+          <input id="er-time" type="time" value="${esc(r.dueTime || '')}" />
+        </label>
+      </div>
+      <div class="text-[11px] text-[var(--muted-foreground)] bg-[var(--background)] border border-[var(--card-border)] rounded-lg px-2.5 py-1.5">
+        📆 已連線雲端時會自動同步至獨立「CRM 待辦」副行事曆（有填時間排該時段 30 分鐘；未填排當天 21:00–21:30）。
+      </div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button type="button" id="er-cancel" class="px-3 py-2 rounded-xl text-xs font-semibold border border-[var(--border)]">取消</button>
+        <button type="submit" class="px-4 py-2 rounded-xl text-xs font-bold btn-primary">儲存修改</button>
+      </div>
+    </form>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('er-cancel').onclick = closeModal;
+  document.getElementById('f-edit-rem').onsubmit = (e) => {
+    e.preventDefault();
+    const title = document.getElementById('er-title').value.trim();
+    const dueDate = document.getElementById('er-due').value.trim();
+    const dueTime = normalizeDueTime(document.getElementById('er-time').value);
+    if (!title || !dueDate) return;
+    r.title = title;
+    r.dueDate = dueDate;
+    r.dueTime = dueTime;
+    r.updatedAt = nowIso();
+    syncReminderToCalendar('upsert', r);
+    closeModal();
+    persist('已更新待辦事項');
+    render();
+  };
+}
