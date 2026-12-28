@@ -801,6 +801,12 @@ function normalizeListingBottomMeta(d) {
     if (typeof l.internalNote !== 'string') l.internalNote = '';
     if (typeof l.priceLocked !== 'boolean') l.priceLocked = false;
   });
+  (d.buyerDemands || []).forEach((dm) => {
+    if (typeof dm.isExternalBuyer !== 'boolean') {
+      dm.isExternalBuyer = dm.source === '配案';
+    }
+    dm.source = dm.isExternalBuyer ? '配案' : '個人';
+  });
   (d.devCases || []).forEach((dv) => {
     if (typeof dv.ownerName !== 'string') dv.ownerName = '';
     if (typeof dv.competitorUrl !== 'string') dv.competitorUrl = '';
@@ -898,13 +904,15 @@ let ui = {
   todayView: 'priority',   // priority | overdue | upcoming | done
   todayFormDateOpen: false,
   todayExpanded: { P1: false, P2: false, P3: false, OV: false },
-  salesSub: 'match',       // match | listing
+  salesSub: 'match',       // match | listing | demand
   devSub: 'devCase',       // devCase | comm
   relFilter: '全部',
   matchRoleFilter: '全部',
   matchSourceFilter: '全部',
   matchShowSkipped: false,
   matchShowLowScore: false,
+  demandFilter: '全部',    // 全部 | 自客 | 同業配合
+  demandSort: 'desc',      // desc (↓ 最新) | asc (↑ 最舊)
   listingSrcFilter: '全部',
   listingStFilter: '全部',
   listingFilterOpen: false,
@@ -912,6 +920,8 @@ let ui = {
   listingParkFilter: '全部',
   devSrcFilter: '全部',
   devStFilter: '全部',
+  devSort: 'desc',         // desc (↓ 最新) | asc (↑ 最舊)
+  commSort: 'desc',        // desc (↓ 最新) | asc (↑ 最舊)
   devFilterOpen: false,
   devTypeFilter: '全部',
   devParkFilter: '全部',
@@ -2585,11 +2595,25 @@ function findDuplicateContacts(name, phoneRaw, lineId, mailAddress, excludeId) {
 // =========================================================================
 // 5. Dynamic Matching Engine (Spec Section 5.2)
 // =========================================================================
+function isExternalBuyerDemand(demand) {
+  if (!demand) return false;
+  return typeof demand.isExternalBuyer === 'boolean' ? demand.isExternalBuyer : demand.source === '配案';
+}
+
+function sortByLatest(arr, dir = 'desc') {
+  return [...(arr || [])].sort((a, b) => {
+    const ta = String(a?.updatedAt || a?.createdAt || '');
+    const tb = String(b?.updatedAt || b?.createdAt || '');
+    return dir === 'asc' ? ta.localeCompare(tb) : tb.localeCompare(ta);
+  });
+}
+
 function getMatchRole(listing, demand) {
-  if (listing.source === '個人' && demand.source === '個人') return '全泡';
-  if (listing.source === '個人' && demand.source === '配案') return '出案';
-  if (listing.source !== '個人' && demand.source === '個人') return '出客';
-  return null; // 非個人 × 非個人 自動排除
+  const isExt = isExternalBuyerDemand(demand);
+  if (!isExt && listing.source === '個人') return '全泡';
+  if (!isExt && listing.source !== '個人') return '出客';
+  if (isExt && listing.source === '個人') return '出案';
+  return null; // 外部客需 × 非個人案 自動排除
 }
 
 const NON_RESIDENTIAL_MATCH_TYPES = ['土地', '農地', '保育地', '車位／其他'];
