@@ -1,35 +1,157 @@
-// C.C.LIN.房仲作業系統 v1.0.20 — 今日工作台（computeTodayFeed / renderToday / 提醒卡片與提醒編輯彈窗）
+// C.C.LIN.房仲作業系統 v1.1.0 — 今日工作台（computeTodayFeed / renderToday / 提醒卡片與提醒編輯彈窗）
 
 // =========================================================================
 // 6. Today Dashboard Pipeline (Spec Section 5.4 — STRICT ORDER!)
 // =========================================================================
+function ensureAutoReminders() {
+  const today = todayStr();
+  const now = nowIso();
+  const created = [];
+  if (!Array.isArray(db.reminders)) db.reminders = [];
+
+  // 1) 委託到期（contract_expiring）：個人在售案（銷售中／收斡議價中）且到期日 <= 14 天 → 建立實體提醒以利同步 Google 行事曆
+  (db.listings || []).forEach((l) => {
+    if (l.source !== '個人' || !['銷售中', '收斡議價中'].includes(l.status) || !l.contractEnd) return;
+    const d = diffDaysFromToday(l.contractEnd);
+    if (d === null || d > 14) return;
+    const dk = `listing:${l.id}:contract_expiring:${l.contractEnd}`;
+    const legacyDk = `listing:${l.id}:contract_expiring`;
+    const hasOpen = db.reminders.some((r) =>
+      r.status === 'open' && (
+        r.dedupKey === dk ||
+        r.dedupKey === legacyDk ||
+        (r.sourceType === 'listing' && r.sourceId === l.id && r.kind === 'contract_expiring')
+      )
+    );
+    const hasDoneSameEnd = db.reminders.some((r) => r.status === 'done' && r.dedupKey === dk);
+    if (hasOpen || hasDoneSameEnd) return;
+    const h = getHouse(l.houseId);
+    const titleLabel = h?.title || getHouseDisplayTitle(h) || l.id;
+    const rem = {
+      id: genId('R'),
+      sourceType: 'listing',
+      sourceId: l.id,
+      kind: 'contract_expiring',
+      dedupKey: dk,
+      title: `${titleLabel}：委託到期提醒（${l.contractEnd}）`,
+      dueDate: l.contractEnd,
+      dueTime: '',
+      gcalEventId: '',
+      contactIds: (h?.owners || []).map((o) => o.contactId),
+      isContractObligation: true,
+      status: 'open',
+      snoozeCount: 0,
+      originLogId: '',
+      completedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.reminders.push(rem);
+    created.push(rem);
+  });
+
+  // 2) 久未聯絡（vip_care）：掃描 daysSince >= careCycleDays 且無未完成 vip_care 提醒者 → 自動建立 P3 提醒
+  (db.contacts || []).forEach((c) => {
+    if (!c || c.archivedAt) return;
+    if (c.contactPermission === '明確拒聯' || c.contactPermission === '暫停聯繫') return;
+    if (c.careTier === '無定期關懷') return;
+    const cycle = Number(c.careCycleDays) || 0;
+    if (cycle <= 0) return;
+    const st = getContactStats(c.id);
+    if (st.daysSince === null || st.daysSince < cycle) return;
+    const dk = `contact:${c.id}:vip_care`;
+    const hasOpen = db.reminders.some((r) =>
+      r.status === 'open' && r.kind === 'vip_care' && (r.dedupKey === dk || r.sourceId === c.id || (r.contactIds || []).includes(c.id))
+    );
+    const completedToday = db.reminders.some((r) =>
+      r.status === 'done' && r.kind === 'vip_care' && (r.sourceId === c.id || (r.contactIds || []).includes(c.id)) && String(r.completedAt || '').slice(0, 10) === today
+    );
+    if (hasOpen || completedToday) return;
+    const rem = {
+      id: genId('R'),
+      sourceType: 'contact',
+      sourceId: c.id,
+      kind: 'vip_care',
+      dedupKey: dk,
+      title: `久未聯絡關懷：${c.name}（已 ${st.daysSince} 天未互動・週期 ${cycle} 天）`,
+      dueDate: today,
+      dueTime: '',
+      gcalEventId: '',
+      contactIds: [c.id],
+      isContractObligation: false,
+      status: 'open',
+      snoozeCount: 0,
+      originLogId: '',
+      completedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.reminders.push(rem);
+    created.push(rem);
+  });
+
+  // 3) 生日／日期備註（specialDates[]）：比對每年 MM-DD（支援無出生年），未來 0–3 天內且無同年度 dedupKey 者自動建立 P3 birthday 提醒
+  (db.contacts || []).forEach((c) => {
+    if (!c || c.archivedAt) return;
+    if (c.contactPermission === '明確拒聯' || c.contactPermission === '暫停聯繫') return;
+    (c.specialDates || []).forEach((sd) => {
+      const parts = parseSpecialDateParts(sd);
+      if (!parts.month || !parts.day) return;
+      const next = getNextAnnualDateDiff(parts.month, parts.day, today);
+      if (!next || next.diff < 0 || next.diff > 3) return;
+      const mmdd = `${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
+      const dk = `contact:${c.id}:birthday:${next.targetYear}:${mmdd}`;
+      const existsSameYear = db.reminders.some((r) =>
+        r.dedupKey === dk ||
+        (r.status === 'open' && r.kind === 'birthday' && (r.sourceId === c.id || (r.contactIds || []).includes(c.id)) && r.dueDate === next.targetDate)
+      );
+      if (existsSameYear) return;
+      const noteLabel = cleanPlaceholder(sd.note) || '生日／紀念日';
+      const rem = {
+        id: genId('R'),
+        sourceType: 'contact',
+        sourceId: c.id,
+        kind: 'birthday',
+        dedupKey: dk,
+        title: `🎂 ${c.name}：${noteLabel}（${parts.month}/${parts.day}）`,
+        dueDate: next.targetDate,
+        dueTime: '',
+        gcalEventId: '',
+        contactIds: [c.id],
+        isContractObligation: false,
+        status: 'open',
+        snoozeCount: 0,
+        originLogId: '',
+        completedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      db.reminders.push(rem);
+      created.push(rem);
+    });
+  });
+
+  if (created.length > 0) {
+    try {
+      db.meta.updatedAt = today;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+      if (isCloudConfigured()) scheduleAutoCloudPush();
+      created.forEach((rem) => {
+        if (rem.dueDate) syncReminderToCalendar('upsert', rem);
+      });
+    } catch (_) {}
+  }
+  return created;
+}
+
 function computeTodayFeed() {
   const today = todayStr();
+  ensureAutoReminders();
   const dynamicMatches = evaluateDynamicMatches();
   const uncontactedMatches = dynamicMatches.filter((m) => m.stage === '未通知' && m.score >= 70);
 
-  // Step 1: Collect open Reminders + auto-ensure expiring contract alerts (≤14 days)
+  // Step 1: Collect all open Reminders (including materialized contract_expiring / vip_care / birthday)
   const candidates = db.reminders.filter((r) => r.status === 'open').map((r) => ({ ...r }));
-  db.listings.forEach((l) => {
-    if (l.source === '個人' && ['銷售中', '收斡議價中'].includes(l.status) && l.contractEnd) {
-      const d = diffDaysFromToday(l.contractEnd);
-      if (d !== null && d <= 14) {
-        const dk = `listing:${l.id}:contract_expiring`;
-        if (!candidates.some((c) => c.dedupKey === dk)) {
-          const h = getHouse(l.houseId);
-          candidates.push({
-            id: `AUTO_EXP_${l.id}`,
-            sourceType: 'listing', sourceId: l.id, kind: 'contract_expiring',
-            dedupKey: dk,
-            title: `${h?.title || l.id}：委託 ${d < 0 ? `已逾期 ${Math.abs(d)} 天` : `${d} 天後到期`}`,
-            dueDate: l.contractEnd,
-            contactIds: (h?.owners || []).map((o) => o.contactId),
-            isContractObligation: true, status: 'open', snoozeCount: 0, isVirtual: true,
-          });
-        }
-      }
-    }
-  });
 
   // Step 2: Permission Filter FIRST (BEFORE priority ranking!)
   const suppressedDndCount = [];
@@ -251,12 +373,18 @@ function renderToday() {
         </div>
       </div>
 
-      <!-- Quick standalone chore -->
-      <form id="form-standalone-rem" class="flex flex-wrap sm:flex-nowrap items-center gap-2">
-        <input id="inp-standalone-rem" type="text" placeholder="新增待辦事項..." class="flex-1 min-w-[180px] bg-[var(--card)]" />
-        <input id="inp-standalone-date" type="date" value="${todayStr()}" title="到期日" class="w-36 bg-[var(--card)] shrink-0" />
-        <input id="inp-standalone-time" type="time" title="指定時間（選填・未填預設 21:00）" class="w-28 bg-[var(--card)] shrink-0" />
-        <button type="submit" class="px-3.5 py-2 rounded-lg text-xs font-bold bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] shrink-0 whitespace-nowrap">＋ 加入</button>
+      <!-- Quick standalone chore (compact v1.1.0) -->
+      <form id="form-standalone-rem" class="space-y-1.5">
+        <div class="flex items-center gap-1.5">
+          <input id="inp-standalone-rem" type="text" placeholder="新增待辦事項..." class="flex-1 min-w-0 bg-[var(--card)]" />
+          <button type="button" id="btn-toggle-rem-dt" class="px-2.5 py-2 rounded-lg text-xs font-semibold border ${ui.todayFormDateOpen ? 'border-[var(--primary)] tint-primary' : 'border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:border-[var(--primary)]'} shrink-0 whitespace-nowrap" title="設定到期日與時間（未填時間預設 21:00）">📅 今天</button>
+          <button type="submit" class="px-3 py-2 rounded-lg text-xs font-bold btn-primary shrink-0 whitespace-nowrap">＋ 加入</button>
+        </div>
+        <div id="standalone-dt-row" class="${ui.todayFormDateOpen ? 'grid' : 'hidden'} grid-cols-2 sm:flex sm:items-center gap-1.5 p-2 rounded-xl bg-[var(--card)] border border-[var(--border)]">
+          <input id="inp-standalone-date" type="date" value="${todayStr()}" title="到期日" class="min-w-0 sm:w-40 bg-[var(--background)]" />
+          <input id="inp-standalone-time" type="time" title="指定時間（選填・未填預設 21:00）" class="min-w-0 sm:w-32 bg-[var(--background)]" />
+          <span class="col-span-2 sm:col-span-1 text-[11px] text-[var(--muted-foreground)] sm:ml-1">未填時間預設排當天 21:00</span>
+        </div>
       </form>
 
       ${ui.todayView === 'overdue' ? `
@@ -358,12 +486,15 @@ function openCompleteReminderModal(remId) {
   const r = byId(db.reminders, remId);
   if (!r) return;
   if (r.kind === 'letter_next_round' && r.sourceType === 'devCase') { openLetterModal(r.sourceId); return; }
+  const targetContact = (r.sourceType === 'contact' ? getContact(r.sourceId) : null) || (r.contactIds || []).map(getContact).find(Boolean) || null;
+  const vipCycleDays = (targetContact && Number(targetContact.careCycleDays) > 0) ? Number(targetContact.careCycleDays) : 60;
+  const defaultNextDays = r.kind === 'vip_care' ? vipCycleDays : r.kind === 'owner_report' ? 7 : 0;
   openModal(`
     <form id="f-comp" class="space-y-3">
       <div class="flex items-center justify-between"><h3 class="font-bold text-base">完成任務並回寫原始資料</h3><button type="button" id="m-close">✕</button></div>
       <div class="text-xs font-bold">${esc(r.title)}</div>
       <label class="text-xs space-y-1 block"><span>完成備註（寫入統一 ActivityLog）</span><textarea id="cm-note" rows="3" placeholder="例：已通話確認，下次一週後再聯繫..." required></textarea></label>
-      <label class="text-xs space-y-1 block"><span>自動排下次提醒（天數後，留空或 0 不排）</span><input id="cm-next" type="number" value="${r.kind === 'vip_care' ? 60 : r.kind === 'owner_report' ? 7 : 0}" /></label>
+      <label class="text-xs space-y-1 block"><span>自動排下次提醒（天數後，留空或 0 不排）${r.kind === 'vip_care' && targetContact ? `（預設依 ${esc(targetContact.name)} 關懷週期 ${vipCycleDays} 天）` : ''}</span><input id="cm-next" type="number" value="${defaultNextDays}" /></label>
       <button type="submit" class="w-full py-2.5 rounded-xl text-sm font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">標記完成並寫入 ActivityLog</button>
     </form>
   `);
