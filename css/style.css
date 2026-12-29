@@ -196,3 +196,11 @@ html, body.hb-theme {
   overscroll-behavior-x: contain;
 }
 
+/* Entry Password Gate zero-flash lock */
+html.crm-locked header,
+html.crm-locked #app-main,
+html.crm-locked nav.md\:hidden {
+  display: none !important;
+}
+
+

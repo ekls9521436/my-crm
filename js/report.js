@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.3 — 工作情況報表、唯讀簡報模式與系統啟動入口
+// C.C.LIN.房仲作業系統 v1.1.4 — 工作情況報表、唯讀簡報模式與系統啟動入口
 
 // =========================================================================
 // 11.6 Date-Range Work Report Engine (工作情況報表)
@@ -622,14 +622,230 @@ document.getElementById('file-import').onchange = (e) => {
   rd.readAsText(f, 'utf-8');
 };
 
-window.addEventListener('hashchange', () => {
-  if (parseShareLinkParams()) checkAndRenderPresentationMode();
-});
+// =========================================================================
+// 12. 極簡兩層式入口密碼鎖（SHA-256 驗證｜簡報分享連結優先放行）
+// =========================================================================
+// 【如何產生 64 碼 SHA-256 雜湊值並到 Git 內碼替換重設密碼】
+// 1. 產生新密碼的 64 碼小寫 SHA-256 雜湊值（任選一種方式）：
+//    (A) 在瀏覽器開發者工具 Console 貼上執行（將「你的新密碼」替換為實際密碼）：
+//        crypto.subtle.digest('SHA-256', new TextEncoder().encode('你的新密碼'))
+//          .then(b => console.log([...new Uint8Array(b)].map(x => x.toString(16).padStart(2,'0')).join('')));
+//    (B) 或在終端機執行：
+//        printf '%s' '你的新密碼' | sha256sum
+// 2. 打開 Git 儲存庫的 js/report.js，將下方 CRM_GATE_SHA256 替換為新的 64 碼雜湊值並 Commit 推送即可。
+// 3. 預設初始密碼為：cclin2026（建議部署後立即依上述步驟替換為你自己的密碼；若設為空字串 '' 則停用密碼鎖）。
+const CRM_GATE_SHA256 = '138760f454f05c6f88290cb9cd745530ddb4ae676d27c6a57b6c3ef3bf8fc4e9';
+const CRM_GATE_TRUST_KEY = 'cclin_crm_device_trusted';
+const CRM_GATE_SESSION_KEY = 'cclin_crm_session_unlocked';
 
-if (parseShareLinkParams()) {
-  checkAndRenderPresentationMode();
-} else {
+// 純 JS 標準 SHA-256 備援（僅在非 HTTPS 或 file:// 環境無 crypto.subtle 時自動啟用）
+function sha256FallbackHex(asciiStr) {
+  const bytes = typeof TextEncoder !== 'undefined'
+    ? Array.from(new TextEncoder().encode(asciiStr))
+    : Array.from(unescape(encodeURIComponent(asciiStr))).map((ch) => ch.charCodeAt(0));
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+  const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  const bitLen = bytes.length * 8;
+  bytes.push(0x80);
+  while ((bytes.length % 64) !== 56) bytes.push(0);
+  const hiLen = Math.floor(bitLen / 0x100000000);
+  const loLen = bitLen >>> 0;
+  bytes.push((hiLen >>> 24) & 0xff, (hiLen >>> 16) & 0xff, (hiLen >>> 8) & 0xff, hiLen & 0xff);
+  bytes.push((loLen >>> 24) & 0xff, (loLen >>> 16) & 0xff, (loLen >>> 8) & 0xff, loLen & 0xff);
+
+  const rotr = (n, x) => (x >>> n) | (x << (32 - n));
+  const w = new Array(64);
+  for (let i = 0; i < bytes.length; i += 64) {
+    for (let j = 0; j < 16; j++) {
+      w[j] = ((bytes[i + j * 4] << 24) | (bytes[i + j * 4 + 1] << 16) | (bytes[i + j * 4 + 2] << 8) | bytes[i + j * 4 + 3]) >>> 0;
+    }
+    for (let j = 16; j < 64; j++) {
+      const s0 = rotr(7, w[j - 15]) ^ rotr(18, w[j - 15]) ^ (w[j - 15] >>> 3);
+      const s1 = rotr(17, w[j - 2]) ^ rotr(19, w[j - 2]) ^ (w[j - 2] >>> 10);
+      w[j] = (w[j - 16] + s0 + w[j - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let j = 0; j < 64; j++) {
+      const S1 = rotr(6, e) ^ rotr(11, e) ^ rotr(25, e);
+      const ch = (e & f) ^ ((~e) & g);
+      const temp1 = (h + S1 + ch + K[j] + w[j]) >>> 0;
+      const S0 = rotr(2, a) ^ rotr(13, a) ^ rotr(22, a);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+    H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+  }
+  return H.map((x) => x.toString(16).padStart(8, '0')).join('');
+}
+
+async function sha256Hex(text) {
+  const str = String(text ?? '');
+  try {
+    if (typeof window !== 'undefined' && window.crypto && window.crypto.subtle && typeof TextEncoder !== 'undefined') {
+      const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+      return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch (_) {}
+  return sha256FallbackHex(str);
+}
+
+function isGateUnlocked() {
+  if (!String(CRM_GATE_SHA256 || '').trim()) return true;
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(CRM_GATE_TRUST_KEY) === '1') return true;
+  } catch (_) {}
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(CRM_GATE_SESSION_KEY) === '1') return true;
+  } catch (_) {}
+  return false;
+}
+
+function setGateChromeVisible(showGate) {
+  const htmlEl = document.documentElement;
+  const header = document.querySelector('header');
+  const main = document.getElementById('app-main');
+  const mobNav = document.querySelector('nav.md\\:hidden');
+  const gateRoot = document.getElementById('crm-gate-root');
+  if (htmlEl) htmlEl.classList.toggle('crm-locked', showGate);
+  if (header) header.classList.toggle('hidden', showGate);
+  if (main) main.classList.toggle('hidden', showGate);
+  if (mobNav) mobNav.classList.toggle('hidden', showGate);
+  if (gateRoot) gateRoot.classList.toggle('hidden', !showGate);
+}
+
+function showEntryPasswordGate(onUnlocked) {
+  const gateRoot = document.getElementById('crm-gate-root');
+  if (!gateRoot) {
+    if (typeof onUnlocked === 'function') onUnlocked();
+    return;
+  }
+  setGateChromeVisible(true);
+
+  const renderStep1 = (errMsg = '') => {
+    gateRoot.innerHTML = `
+      <div class="min-h-screen flex items-center justify-center p-4">
+        <div class="w-full max-w-sm bg-[var(--card)] border border-[var(--border)] rounded-2xl p-6 shadow-[0_8px_24px_rgba(0,0,0,0.06)] space-y-5">
+          <div class="flex flex-col items-center text-center gap-2">
+            <div class="w-12 h-12 rounded-[14px] bg-[var(--primary)] text-[var(--primary-foreground)] flex items-center justify-center font-extrabold text-sm tracking-tight shadow-sm">CRM</div>
+            <div class="space-y-0.5">
+              <h1 class="text-base font-extrabold text-[var(--foreground)]">C.C.LIN.房仲作業系統</h1>
+              <div class="text-xs text-[var(--muted-foreground)]">請輸入存取密碼</div>
+            </div>
+          </div>
+          <form id="crm-gate-form" class="space-y-3">
+            <input id="crm-gate-input" type="password" autocomplete="current-password" placeholder="請輸入密碼" class="bg-[var(--background)] text-sm" required />
+            <div id="crm-gate-err" class="${errMsg ? '' : 'hidden'} text-xs font-semibold text-[var(--error)]">${esc(errMsg)}</div>
+            <button type="submit" id="crm-gate-submit" class="w-full py-2.5 rounded-xl text-sm font-bold btn-primary">送出</button>
+          </form>
+        </div>
+      </div>
+    `;
+    const formEl = document.getElementById('crm-gate-form');
+    const inpEl = document.getElementById('crm-gate-input');
+    const errEl = document.getElementById('crm-gate-err');
+    if (inpEl && typeof inpEl.focus === 'function') {
+      try { inpEl.focus(); } catch (_) {}
+    }
+    if (formEl) {
+      formEl.onsubmit = async (e) => {
+        e.preventDefault();
+        const raw = inpEl ? inpEl.value : '';
+        const digest = await sha256Hex(raw);
+        if (digest === String(CRM_GATE_SHA256 || '').trim().toLowerCase()) {
+          renderStep2();
+        } else {
+          if (errEl) {
+            errEl.textContent = '密碼錯誤，請重新輸入';
+            errEl.classList.remove('hidden');
+          }
+          if (inpEl) {
+            inpEl.value = '';
+            try { inpEl.focus(); } catch (_) {}
+          }
+        }
+      };
+    }
+  };
+
+  const renderStep2 = () => {
+    gateRoot.innerHTML = `
+      <div class="min-h-screen flex items-center justify-center p-4">
+        <div class="w-full max-w-sm bg-[var(--card)] border border-[var(--border)] rounded-2xl p-6 shadow-[0_8px_24px_rgba(0,0,0,0.06)] space-y-5">
+          <div class="flex flex-col items-center text-center gap-2">
+            <div class="w-12 h-12 rounded-[14px] tint-success border border-primary-soft text-[var(--primary)] flex items-center justify-center font-extrabold text-xl">✓</div>
+            <div class="space-y-0.5">
+              <h1 class="text-base font-extrabold text-[var(--foreground)]">密碼驗證通過</h1>
+              <div class="text-xs text-[var(--muted-foreground)]">確認是否將此裝置設為信任設備</div>
+            </div>
+          </div>
+          <label class="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] cursor-pointer select-none">
+            <input id="crm-gate-trust" type="checkbox" class="mt-0.5 accent-[var(--primary)]" />
+            <div class="space-y-0.5 text-xs">
+              <div class="font-bold text-[var(--foreground)]">保存此設備（下次免輸入密碼）</div>
+              <div class="text-[11px] text-[var(--muted-foreground)]">未開啟時僅本次分頁有效，關閉分頁後需重新輸入密碼。</div>
+            </div>
+          </label>
+          <button type="button" id="crm-gate-confirm" class="w-full py-2.5 rounded-xl text-sm font-bold btn-primary">確定</button>
+        </div>
+      </div>
+    `;
+    const trustEl = document.getElementById('crm-gate-trust');
+    const confirmBtn = document.getElementById('crm-gate-confirm');
+    if (confirmBtn) {
+      confirmBtn.onclick = () => {
+        const shouldTrust = Boolean(trustEl && trustEl.checked);
+        if (shouldTrust) {
+          try { localStorage.setItem(CRM_GATE_TRUST_KEY, '1'); } catch (_) {}
+          try { sessionStorage.setItem(CRM_GATE_SESSION_KEY, '1'); } catch (_) {}
+        } else {
+          try { localStorage.removeItem(CRM_GATE_TRUST_KEY); } catch (_) {}
+          try { sessionStorage.setItem(CRM_GATE_SESSION_KEY, '1'); } catch (_) {}
+        }
+        gateRoot.innerHTML = '';
+        setGateChromeVisible(false);
+        if (typeof onUnlocked === 'function') onUnlocked();
+      };
+    }
+  };
+
+  renderStep1();
+}
+
+let crmAppBooted = false;
+function bootMainApp() {
+  if (crmAppBooted) return;
+  crmAppBooted = true;
+  setGateChromeVisible(false);
   render();
   updateSaveStatusUI();
   cloudStartupCheck();
+}
+
+window.addEventListener('hashchange', () => {
+  if (parseShareLinkParams()) {
+    setGateChromeVisible(false);
+    checkAndRenderPresentationMode();
+  }
+});
+
+// 啟動路由：簡報分享連結（?share= 或 #share=）優先放行，完全跳過密碼鎖
+if (parseShareLinkParams()) {
+  setGateChromeVisible(false);
+  checkAndRenderPresentationMode();
+} else if (isGateUnlocked()) {
+  bootMainApp();
+} else {
+  showEntryPasswordGate(bootMainApp);
 }
