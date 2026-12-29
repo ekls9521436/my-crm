@@ -727,30 +727,83 @@ function captureMarketListScroll() {
   if (pl) marketSandbox.propListScrollTop = pl.scrollTop;
 }
 
+function parseMarketDateParts(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  // 西元 YYYY-MM-DD / YYYY/MM/DD / YYYY-MM / YYYY/MM
+  const m4 = s.match(/^(\d{4})[-/.](\d{1,2})(?:[-/.](\d{1,2}))?/);
+  if (m4) {
+    const year = Number(m4[1]);
+    const month = Number(m4[2]);
+    const day = m4[3] ? Number(m4[3]) : null;
+    if (year >= 1990 && month >= 1 && month <= 12 && (!day || (day >= 1 && day <= 31))) {
+      return { year, month, day };
+    }
+  }
+  // 民國 YYY/MM/DD / YYY-MM-DD / YYY/MM
+  const m3 = s.match(/^(\d{3})[-/.](\d{1,2})(?:[-/.](\d{1,2}))?/);
+  if (m3) {
+    const year = Number(m3[1]) + 1911;
+    const month = Number(m3[2]);
+    const day = m3[3] ? Number(m3[3]) : null;
+    if (year >= 1990 && month >= 1 && month <= 12 && (!day || (day >= 1 && day <= 31))) {
+      return { year, month, day };
+    }
+  }
+  return null;
+}
+
+function formatDynamicMarketDateSpan(startRaw, endRaw) {
+  const pad2 = (n) => String(n).padStart(2, '0');
+  let sp = parseMarketDateParts(startRaw);
+  let ep = parseMarketDateParts(endRaw);
+  if (!sp || !ep) {
+    const sTxt = String(startRaw || '').trim();
+    const eTxt = String(endRaw || '').trim();
+    if (sTxt && eTxt) return sTxt === eTxt ? sTxt : `${sTxt} ～ ${eTxt}`;
+    return sTxt || eTxt;
+  }
+
+  let sDate = new Date(sp.year, sp.month - 1, sp.day || 1);
+  let eDate = new Date(ep.year, ep.month - 1, ep.day || 1);
+  if (sDate > eDate) {
+    const tmpP = sp; sp = ep; ep = tmpP;
+    const tmpD = sDate; sDate = eDate; eDate = tmpD;
+  }
+
+  const endLabel = ep.day
+    ? `${ep.year}/${pad2(ep.month)}/${pad2(ep.day)}`
+    : `${ep.year}/${pad2(ep.month)}`;
+
+  // 半年門檻：以最新一筆日期往前推 6 個月為界
+  const sixMonthsAgo = new Date(ep.year, ep.month - 1 - 6, ep.day || 1);
+  let startYM = '';
+  if (sDate <= sixMonthsAgo) {
+    // 已達 6 個月以上：以最新時間往前推 6 個月的 YYYY/MM 滾動顯示
+    startYM = `${sixMonthsAgo.getFullYear()}/${pad2(sixMonthsAgo.getMonth() + 1)}`;
+  } else {
+    // 未滿 6 個月：以最舊一筆的 YYYY/MM 顯示
+    startYM = `${sp.year}/${pad2(sp.month)}`;
+  }
+  if (!ep.day && startYM === endLabel) return endLabel;
+  return `${startYM} ～ ${endLabel}`;
+}
+
 function formatMarketRefWindowLabel(data, distData) {
   if (!data || typeof data !== 'object') return '';
 
   const pickActualPeriod = (obj) => {
     if (!obj || typeof obj !== 'object') return '';
-    // 1) 明確的期間／批次回傳字串
-    const strKeys = ['dataPeriod', 'refPeriod', 'sourcePeriod', 'tradePeriod', 'period', 'releasePeriod', 'batch', 'week'];
-    for (const k of strKeys) {
-      const v = String(obj[k] || '').trim();
-      if (v) return v;
-    }
-    if (typeof obj.dateRange === 'string' && obj.dateRange.trim()) {
-      return obj.dateRange.trim();
-    }
-    // 2) 明確的起迄日期物件（{ start/from/min, end/to/max }）
+    // 1) 明確的起迄日期物件（{ start/from/min, end/to/max }）
     const rangeObjs = [obj.tradeDateRange, obj.dataRange, obj.periodRange, typeof obj.dateRange === 'object' ? obj.dateRange : null];
     for (const ro of rangeObjs) {
       if (!ro || typeof ro !== 'object') continue;
       const s = String(ro.start || ro.from || ro.min || '').trim();
       const e = String(ro.end || ro.to || ro.max || '').trim();
-      if (s && e) return s === e ? s : `${s} ～ ${e}`;
+      if (s && e) return formatDynamicMarketDateSpan(s, e);
       if (s || e) return s || e;
     }
-    // 3) 明確的起迄日期成對欄位
+    // 2) 明確的起迄日期成對欄位
     const pairKeys = [
       ['dataStartDate', 'dataEndDate'],
       ['tradeDateMin', 'tradeDateMax'],
@@ -761,8 +814,23 @@ function formatMarketRefWindowLabel(data, distData) {
     for (const [k1, k2] of pairKeys) {
       const s = String(obj[k1] || '').trim();
       const e = String(obj[k2] || '').trim();
-      if (s && e) return s === e ? s : `${s} ～ ${e}`;
+      if (s && e) return formatDynamicMarketDateSpan(s, e);
       if (s || e) return s || e;
+    }
+    // 3) 明確的期間／批次回傳字串（若含兩個可解析日期則同樣套用半年門檻規則）
+    const strKeys = ['dataPeriod', 'refPeriod', 'sourcePeriod', 'tradePeriod', 'period', 'releasePeriod', 'batch', 'week'];
+    for (const k of strKeys) {
+      const v = String(obj[k] || '').trim();
+      if (!v) continue;
+      const tokens = v.match(/\d{3,4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?/g);
+      if (tokens && tokens.length >= 2) return formatDynamicMarketDateSpan(tokens[0], tokens[tokens.length - 1]);
+      return v;
+    }
+    if (typeof obj.dateRange === 'string' && obj.dateRange.trim()) {
+      const v = obj.dateRange.trim();
+      const tokens = v.match(/\d{3,4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?/g);
+      if (tokens && tokens.length >= 2) return formatDynamicMarketDateSpan(tokens[0], tokens[tokens.length - 1]);
+      return v;
     }
     // 4) 單一實際資料日期欄位
     const singleKeys = ['dataDate', 'asOfDate', 'releaseDate', 'batchDate', 'snapshotDate'];
@@ -777,7 +845,7 @@ function formatMarketRefWindowLabel(data, distData) {
   const actual = pickActualPeriod(distData) || pickActualPeriod(data);
   if (actual) return actual;
 
-  // 若 JSON 未提供實際起迄日期，絕不以 windowMonths 推算「近 X 個月」，改照實呈現來源與彙整日期
+  // 若 JSON 未提供實際起迄日期，絕不以 windowMonths 腦補「近 6 個月」，改照實呈現來源與彙整日期
   const srcName = String(data.source || data.engine || '').trim();
   const up = String(data.updatedAt || '').trim();
   if (srcName) return up ? `${srcName}（${up} 彙整）` : srcName;
@@ -2028,7 +2096,7 @@ function renderMarketCalculatorBody(engineReady) {
             </div>
           ` : `
             <div class="p-4 text-center text-xs text-[var(--muted-foreground)]">
-              找不到符合條件的物件，請放寬關鍵字或取消「只看有行情區」。
+              無符合條件物件
             </div>
           `}
         </div>
@@ -2038,7 +2106,7 @@ function renderMarketCalculatorBody(engineReady) {
     `;
   }
 
-  // tab === 'analysis' ([ 市場分析 ]) — 聚焦主力定位、價格帶策略與實戰變數提醒（移除模擬客需與重複熱度分數）
+  // tab === 'analysis' ([ 市場分析 ]) — 聚焦主力定位、價格帶策略與實戰變數提醒
   const p = marketSandbox.prop;
   const pTarget = buildSandboxPropTarget();
   const sandboxTypeOpts = MARKET_BUILDING_TYPES;
@@ -2060,27 +2128,27 @@ function renderMarketCalculatorBody(engineReady) {
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
           <label class="space-y-1 block">
             <span class="text-[var(--muted-foreground)]">行政區</span>
-            <input data-ms-prop="district" type="text" value="${esc(p.district)}" placeholder="例：中山區" class="bg-[var(--card)]" />
+            <input data-ms-prop="district" type="text" value="${esc(p.district)}" placeholder="行政區" class="bg-[var(--card)]" />
           </label>
           <label class="space-y-1 block col-span-1 sm:col-span-2">
             <span class="text-[var(--muted-foreground)]">路段</span>
-            <input data-ms-prop="road" type="text" value="${esc(p.road)}" placeholder="例：南京東路二段" class="bg-[var(--card)]" />
+            <input data-ms-prop="road" type="text" value="${esc(p.road)}" placeholder="路段" class="bg-[var(--card)]" />
           </label>
           <label class="space-y-1 block">
-            <span class="text-[var(--muted-foreground)]">總價（萬）</span>
-            <input data-ms-prop="price" type="number" min="1" step="10" value="${esc(p.price)}" placeholder="選填" class="bg-[var(--card)]" />
+            <span class="text-[var(--muted-foreground)]">總價</span>
+            <input data-ms-prop="price" type="number" min="1" step="10" value="${esc(p.price)}" placeholder="萬" class="bg-[var(--card)]" />
           </label>
           <label class="space-y-1 block">
             <span class="text-[var(--muted-foreground)]">房數</span>
-            <input data-ms-prop="rooms" type="number" step="1" min="0" max="50" value="${esc(p.rooms)}" placeholder="選填" class="bg-[var(--card)]" />
+            <input data-ms-prop="rooms" type="number" step="1" min="0" max="50" value="${esc(p.rooms)}" placeholder="房" class="bg-[var(--card)]" />
           </label>
           <label class="space-y-1 block">
-            <span class="text-[var(--muted-foreground)]">權狀坪數</span>
-            <input data-ms-prop="size" type="number" min="0.1" step="0.1" value="${esc(p.size)}" placeholder="選填" class="bg-[var(--card)]" />
+            <span class="text-[var(--muted-foreground)]">坪數</span>
+            <input data-ms-prop="size" type="number" min="0.1" step="0.1" value="${esc(p.size)}" placeholder="坪" class="bg-[var(--card)]" />
           </label>
           <label class="space-y-1 block">
-            <span class="text-[var(--muted-foreground)]">屋齡（年）</span>
-            <input data-ms-prop="age" type="number" step="1" min="0" max="120" value="${esc(p.age)}" placeholder="選填" class="bg-[var(--card)]" />
+            <span class="text-[var(--muted-foreground)]">屋齡</span>
+            <input data-ms-prop="age" type="number" step="1" min="0" max="120" value="${esc(p.age)}" placeholder="年" class="bg-[var(--card)]" />
           </label>
           <label class="space-y-1 block col-span-1 sm:col-span-2">
             <span class="text-[var(--muted-foreground)]">建物類型</span>
@@ -2171,18 +2239,18 @@ function renderMarketPanel() {
 
         ${marketSandbox.status === 'loading' ? `
           <div class="p-6 text-center text-xs text-[var(--muted-foreground)] bg-[var(--background)] rounded-xl border border-[var(--border)]">
-            載入市場行情數據中...
+            載入行情中...
           </div>
         ` : marketSandbox.status === 'error' ? `
           <div class="p-4 rounded-xl tint-error border border-error-soft text-xs flex flex-wrap items-center justify-between gap-2">
-            <span>無法載入市場行情數據：${esc(marketSandbox.error || '網路連線異常')}</span>
+            <span>無法載入行情：${esc(marketSandbox.error || '連線異常')}</span>
             <button type="button" data-act="market-reload" class="px-3 py-1 rounded-lg font-bold bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] hover:border-[var(--primary)]">重試</button>
           </div>
         ` : distData ? `
           <!-- 參考單價（依實際資料動態渲染，有值才顯示、無值不留空白格） -->
           ${availTypes.length ? `
             <div class="space-y-1.5">
-              <div class="text-xs font-bold text-[var(--foreground)]">💰 參考單價（均價・萬／坪）</div>
+              <div class="text-xs font-bold text-[var(--foreground)]">💰 參考單價（萬／坪）</div>
               <div class="grid ${typeGridCls} gap-1.5 sm:gap-2">
                 ${availTypes.map((t, idx) => {
                   const avgVal = toNullableNumber(avgUnitPrice[t]);

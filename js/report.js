@@ -12,18 +12,43 @@ function getMonthRange(offsetMonths = 0) {
   return { start: formatDate(start), end: formatDate(end) };
 }
 
+function isNonPersonalListingReminder(r) {
+  if (!r) return false;
+  if (r.sourceType === 'listing' && r.sourceId && ['price_drop_notify', 'contract_expiring'].includes(r.kind)) {
+    const lst = getListing(r.sourceId);
+    if (lst && lst.source !== '個人') return true;
+  }
+  return false;
+}
+
 function isNonPersonalMasterSyncLog(log) {
   if (!log) return false;
   const noteStr = String(log.note || '');
-  const isMasterSync = /總表同步|總表自動同步|總表已移除/.test(noteStr);
-  if (!isMasterSync) return false;
-  if (log.listingId) {
-    const lst = getListing(log.listingId);
-    if (lst) return lst.source !== '個人';
+  const isMasterSync = /總表同步|總表自動同步|總表已移除|由總表自動建立|安居聯盟/.test(noteStr);
+  const isSystemStatus = log.isSystem === true || log.type === '狀態異動';
+  if (!isMasterSync && !isSystemStatus) return false;
+
+  // 同時支援 listingId 與 refType==='listing' 的 refId 關聯
+  const lid = log.listingId || (log.refType === 'listing' ? log.refId : '');
+  if (lid) {
+    const lst = getListing(lid);
+    if (lst) {
+      if (lst.source !== '個人') return isMasterSync || log.isSystem === true;
+      return false;
+    }
   }
+
+  // 若無 listing 關聯，改以 houseId 判斷名下房源是否皆非個人案
   if (log.houseId) {
     const hListings = (db.listings || []).filter((x) => x.houseId === log.houseId);
-    if (hListings.length > 0 && hListings.every((x) => x.source !== '個人')) return true;
+    if (hListings.length > 0 && hListings.every((x) => x.source !== '個人')) {
+      return isMasterSync || log.isSystem === true;
+    }
+  }
+
+  // 殘留孤立紀錄：若備註明確標示非個人案總表同步亦排除
+  if (isMasterSync && /(公司案|配案案|・公司|・配案)/.test(noteStr) && !/自動歸類個人/.test(noteStr)) {
+    return true;
   }
   return false;
 }
@@ -40,7 +65,7 @@ function computeWorkReport(rawStart, rawEnd, opts) {
     return /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= startDate && d <= endDate;
   };
 
-  // v1.1.5：排除非個人案（公司／配案）的總表自動同步／確認套用紀錄，避免干擾個人工作報表
+  // v1.1.5：嚴格排除非個人案（公司／配案）的總表自動同步、確認套用與系統狀態異動紀錄
   const allLogsInRange = (db.activityLogs || []).filter((l) =>
     inRange(l.date || l.createdAt) && !isNonPersonalMasterSyncLog(l)
   );
@@ -71,20 +96,20 @@ function computeWorkReport(rawStart, rawEnd, opts) {
   const newContacts = (db.contacts || []).filter((x) => inRange(x.createdAt)).length;
   const newCommunities = (db.communities || []).filter((x) => inRange(x.createdAt)).length;
 
-  // v1.1.5：報表調價僅保留「個人案（source === '個人'）」，排除公司案／配案之總表同步調價
+  // v1.1.5：報表調價僅保留「個人案（source === '個人'）」，排除公司案／配案之總表自動同步與確認套用調價
   const priceChanges = (db.priceHistory || []).filter((x) => {
     if (!inRange(x.changedAt || x.date || x.createdAt)) return false;
     const lst = getListing(x.listingId);
     if (lst) return lst.source === '個人';
-    return !/總表同步/.test(String(x.reason || ''));
+    return !/總表同步|總表自動同步|安居聯盟/.test(String(x.reason || ''));
   });
   const offers = (db.offerHistory || []).filter((x) => inRange(x.date || x.createdAt));
   const closedListings = (db.listings || []).filter((x) => x.status === '已成交' && inRange(x.closedDate || x.updatedAt));
   const closedVolume = closedListings.reduce((sum, l) => sum + (Number(l.closedPrice) || Number(l.priceAsk) || 0), 0);
   const promotedDevs = (db.devCases || []).filter((x) => x.status === '已簽回' && inRange(x.updatedAt)).length;
 
-  const remindersCompleted = (db.reminders || []).filter((r) => r.status === 'done' && inRange(r.completedAt || r.updatedAt));
-  const remindersOpenInRange = (db.reminders || []).filter((r) => r.status === 'open' && inRange(r.dueDate));
+  const remindersCompleted = (db.reminders || []).filter((r) => r.status === 'done' && !isNonPersonalListingReminder(r) && inRange(r.completedAt || r.updatedAt));
+  const remindersOpenInRange = (db.reminders || []).filter((r) => r.status === 'open' && !isNonPersonalListingReminder(r) && inRange(r.dueDate));
   const remindersTotalInPeriod = remindersCompleted.length + remindersOpenInRange.length;
   const reminderCompletionRate = remindersTotalInPeriod ? Math.round((remindersCompleted.length / remindersTotalInPeriod) * 100) : 0;
 

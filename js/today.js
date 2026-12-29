@@ -151,7 +151,17 @@ function computeTodayFeed() {
   const uncontactedMatches = dynamicMatches.filter((m) => m.stage === '未通知' && m.score >= 70);
 
   // Step 1: Collect all open Reminders (including materialized contract_expiring / vip_care / birthday)
-  const candidates = db.reminders.filter((r) => r.status === 'open').map((r) => ({ ...r }));
+  // v1.1.5：排除非個人案（公司／配案）的降價通知與委託到期提醒（含舊版遺留紀錄），不干擾今日待辦
+  const candidates = db.reminders
+    .filter((r) => {
+      if (r.status !== 'open') return false;
+      if (r.sourceType === 'listing' && r.sourceId && ['price_drop_notify', 'contract_expiring'].includes(r.kind)) {
+        const lst = getListing(r.sourceId);
+        if (lst && lst.source !== '個人') return false;
+      }
+      return true;
+    })
+    .map((r) => ({ ...r }));
 
   // Step 2: Permission Filter FIRST (BEFORE priority ranking!)
   const suppressedDndCount = [];
