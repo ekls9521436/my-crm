@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.1 — 互動時間軸、可搜尋選擇器與 @ 四方雙向連動
+// C.C.LIN.房仲作業系統 v1.1.2-beta — 互動時間軸、可搜尋選擇器與 @ 四方雙向連動
 
 function classifyListingLogCategory(l) {
   if (!l) return 'intel';

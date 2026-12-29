@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.1 — 核心資料/工具、雲端同步、每週快照、CRM 副行事曆同步、總表自動同步與簡報分享設定
+// C.C.LIN.房仲作業系統 v1.1.2-beta — 核心資料/工具、雲端同步、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步與簡報分享設定
 
 const STORAGE_KEY = 'zhongshan_crm_v1_frozen';
 const CLOUD_CFG_KEY = 'cclin_crm_cloud_cfg_v1';
@@ -1041,7 +1041,7 @@ function updateSaveStatusUI() {
 function buildGasScript(tokenSample) {
   const safeTok = String(tokenSample || '請換成你的專屬隨機密鑰_例如_CCLIN2026xyz').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
       return `// =========================================================================
-// C.C.LIN.房仲作業系統 v1.0.20 — Google 硬碟雲端資料庫＋總表同步＋永久鎖檔快照＋CRM 副行事曆＋簡報分享 (Code.gs)
+// C.C.LIN.房仲作業系統 v1.1.2-beta — Google 硬碟雲端資料庫＋總表同步＋永久鎖檔快照＋CRM 副行事曆（含鏡像清理）＋簡報分享 (Code.gs)
 // 1. 必開服務：Apps Script 左側「服務 +」→ 新增「Drive API」（v2 或 v3 皆相容）
 // 2. 升級部署步驟：覆蓋貼上本腳本 → Ctrl+S 存檔 → 部署 → 管理部署作業 → 編輯
 //    → 版本選「建立新版本」→ 部署（網址不變！首次啟用行事曆同步時請允許 Google 日曆授權）
@@ -1160,10 +1160,11 @@ function doGet(e) {
   }
   return jsonOut_({
     ok: true,
-    service: 'C.C.LIN CRM Drive & Calendar Sync v1.0.20',
-    version: '1.0.20',
+    service: 'C.C.LIN CRM Drive & Calendar Sync v1.1.2-beta',
+    version: '1.1.2-beta',
     supportsLockedBackups: true,
     supportsCalendarSync: true,
+    supportsFullCalendarSync: true,
     supportsReportShare: true,
     calendarName: CRM_CALENDAR_NAME,
     driveApiEnabled: typeof Drive !== 'undefined',
@@ -1668,121 +1669,136 @@ function handleSyncCalendar_(req) {
 // 每日凌晨定時自動同步：讀取 C.C.LIN_CRM_LIVE.json 同步至獨立「CRM 待辦」副行事曆
 // （單次讀取事件清單、無異動略過寫入、自動去重、逾期未完成待辦保留原日期不自動順延）
 // -------------------------------------------------------------------------
+function runAutoSyncRemindersToCalendar_(opts) {
+  const folder = getOrCreateFolder_();
+  const live = findFile_(folder, LIVE_FILE_NAME);
+  const useOverride = Boolean(opts && Array.isArray(opts.remindersOverride));
+  let data = null;
+  let reminders = [];
+
+  if (useOverride) {
+    reminders = opts.remindersOverride;
+  } else {
+    if (!live) {
+      Logger.log('找不到 ' + LIVE_FILE_NAME + '，略過自動行事曆同步。');
+      return { ok: true, skipped: true, created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 0 };
+    }
+    data = JSON.parse(live.getBlob().getDataAsString('UTF-8'));
+    reminders = Array.isArray(data && data.reminders) ? data.reminders : [];
+  }
+
+  const cal = getOrCreateCrmCalendar_();
+
+  // 建立目前仍有效（未完成且有到期日；含逾期未完成，維持原到期日不順延）的待辦對照表
+  const activeById = {};
+  reminders.forEach((r) => {
+    if (r && r.id && r.status !== 'done' && /^\\d{4}-\\d{2}-\\d{2}$/.test(String(r.dueDate || '').trim())) {
+      activeById[String(r.id).trim()] = r;
+    }
+  });
+
+  // 1. 單次讀取副行事曆事件，建立 CRM_REF 對照表並清理所有已不存在於 CRM 清單（含已完成／已刪除／舊 contact 生日紀念日／重複）的 CRM_REF: 事件
+  //    （僅處理含 CRM_REF: 標記之事件，絕不影響主行事曆與副行事曆中其他手動排班）
+  const now = new Date();
+  const winStart = new Date(now.getTime() - 730 * 24 * 60 * 60 * 1000);
+  const winEnd = new Date(now.getTime() + 730 * 24 * 60 * 60 * 1000);
+  const events = cal.getEvents(winStart, winEnd);
+  const eventByRefId = {};
+  let deletedCount = 0;
+
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    const desc = String(ev.getDescription() || '');
+    const m = desc.match(/CRM_REF:([^\\s\\n]+)/);
+    if (m && m[1]) {
+      const refId = m[1].trim();
+      if (!activeById[refId] || eventByRefId[refId]) {
+        ev.deleteEvent();
+        deletedCount++;
+      } else {
+        eventByRefId[refId] = ev;
+      }
+    }
+  }
+
+  // 2. 僅針對新增或內容／時間有變動的待辦寫入日曆，無異動直接略過以節省 API 配額
+  let createdCount = 0;
+  let updatedCount = 0;
+  let unchangedCount = 0;
+  let failedCount = 0;
+  let updatedLiveJson = false;
+
+  Object.keys(activeById).forEach((id) => {
+    const r = activeById[id];
+    const built = buildCrmCalendarEventPayload_(r);
+    if (!built.ok) {
+      failedCount++;
+      return;
+    }
+    let existing = eventByRefId[id] || null;
+    if (!existing && r.gcalEventId) {
+      try { existing = cal.getEventById(String(r.gcalEventId).trim()); } catch (e) {}
+    }
+
+    let ev;
+    if (existing) {
+      const sameTitle = String(existing.getTitle() || '') === built.evTitle;
+      const sameStart = existing.getStartTime && existing.getStartTime().getTime() === built.start.getTime();
+      const sameEnd = existing.getEndTime && existing.getEndTime().getTime() === built.end.getTime();
+      const sameDesc = String(existing.getDescription() || '') === built.descLines;
+      if (sameTitle && sameStart && sameEnd && sameDesc) {
+        unchangedCount++;
+        ev = existing;
+      } else {
+        existing.setTitle(built.evTitle);
+        existing.setTime(built.start, built.end);
+        existing.setDescription(built.descLines);
+        updatedCount++;
+        ev = existing;
+      }
+    } else {
+      ev = cal.createEvent(built.evTitle, built.start, built.end, { description: built.descLines });
+      createdCount++;
+    }
+
+    const evId = ev.getId();
+    if (!useOverride && evId && r.gcalEventId !== evId) {
+      r.gcalEventId = evId;
+      updatedLiveJson = true;
+    }
+  });
+
+  if (!useOverride && live && data && updatedLiveJson) {
+    // 僅回寫 gcalEventId，不更動 data.meta.updatedAtMs，避免造成其他裝置誤判版本衝突
+    live.setContent(JSON.stringify(data, null, 2));
+  }
+
+  const summary = {
+    ok: true,
+    calendarName: CRM_CALENDAR_NAME,
+    totalActive: Object.keys(activeById).length,
+    created: createdCount,
+    updated: updatedCount,
+    unchanged: unchangedCount,
+    deleted: deletedCount,
+    failed: failedCount,
+    updatedLiveJson: updatedLiveJson,
+  };
+  Logger.log(
+    'autoSyncRemindersToCalendar 完成：新增 ' + createdCount
+    + '、更新 ' + updatedCount
+    + '、無異動略過 ' + unchangedCount
+    + '、移除已完成/已刪除/重複 ' + deletedCount
+    + '、失敗 ' + failedCount
+  );
+  return summary;
+}
+
 function autoSyncRemindersToCalendar() {
   const lock = LockService.getScriptLock();
   lock.waitLock(25000);
   try {
-    const folder = getOrCreateFolder_();
-    const live = findFile_(folder, LIVE_FILE_NAME);
-    if (!live) {
-      Logger.log('找不到 ' + LIVE_FILE_NAME + '，略過自動行事曆同步。');
-      return { ok: true, skipped: true };
-    }
-
-    const data = JSON.parse(live.getBlob().getDataAsString('UTF-8'));
-    const reminders = Array.isArray(data && data.reminders) ? data.reminders : [];
-    const cal = getOrCreateCrmCalendar_();
-
-    // 建立目前仍有效（未完成且有到期日；含逾期未完成，維持原到期日不順延）的待辦對照表
-    const activeById = {};
-    reminders.forEach((r) => {
-      if (r && r.id && r.status !== 'done' && /^\\d{4}-\\d{2}-\\d{2}$/.test(String(r.dueDate || '').trim())) {
-        activeById[String(r.id).trim()] = r;
-      }
-    });
-
-    // 1. 單次讀取副行事曆事件，建立 CRM_REF 對照表並清理已完成／已刪除／重複之 [CRM] 活動
-    const now = new Date();
-    const winStart = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
-    const winEnd = new Date(now.getTime() + 730 * 24 * 60 * 60 * 1000);
-    const events = cal.getEvents(winStart, winEnd);
-    const eventByRefId = {};
-    let deletedCount = 0;
-
-    for (let i = 0; i < events.length; i++) {
-      const ev = events[i];
-      const desc = String(ev.getDescription() || '');
-      const m = desc.match(/CRM_REF:([^\\s\\n]+)/);
-      if (m && m[1]) {
-        const refId = m[1].trim();
-        if (!activeById[refId] || eventByRefId[refId]) {
-          ev.deleteEvent();
-          deletedCount++;
-        } else {
-          eventByRefId[refId] = ev;
-        }
-      }
-    }
-
-    // 2. 僅針對新增或內容／時間有變動的待辦寫入日曆，無異動直接略過以節省 API 配額
-    let createdCount = 0;
-    let updatedCount = 0;
-    let unchangedCount = 0;
-    let failedCount = 0;
-    let updatedLiveJson = false;
-
-    Object.keys(activeById).forEach((id) => {
-      const r = activeById[id];
-      const built = buildCrmCalendarEventPayload_(r);
-      if (!built.ok) {
-        failedCount++;
-        return;
-      }
-      let existing = eventByRefId[id] || null;
-      if (!existing && r.gcalEventId) {
-        try { existing = cal.getEventById(String(r.gcalEventId).trim()); } catch (e) {}
-      }
-
-      let ev;
-      if (existing) {
-        const sameTitle = String(existing.getTitle() || '') === built.evTitle;
-        const sameStart = existing.getStartTime && existing.getStartTime().getTime() === built.start.getTime();
-        const sameEnd = existing.getEndTime && existing.getEndTime().getTime() === built.end.getTime();
-        const sameDesc = String(existing.getDescription() || '') === built.descLines;
-        if (sameTitle && sameStart && sameEnd && sameDesc) {
-          unchangedCount++;
-          ev = existing;
-        } else {
-          existing.setTitle(built.evTitle);
-          existing.setTime(built.start, built.end);
-          existing.setDescription(built.descLines);
-          updatedCount++;
-          ev = existing;
-        }
-      } else {
-        ev = cal.createEvent(built.evTitle, built.start, built.end, { description: built.descLines });
-        createdCount++;
-      }
-
-      const evId = ev.getId();
-      if (evId && r.gcalEventId !== evId) {
-        r.gcalEventId = evId;
-        updatedLiveJson = true;
-      }
-    });
-
-    if (updatedLiveJson) {
-      // 僅回寫 gcalEventId，不更動 data.meta.updatedAtMs，避免造成其他裝置誤判版本衝突
-      live.setContent(JSON.stringify(data, null, 2));
-    }
-
-    const summary = {
-      ok: true,
-      created: createdCount,
-      updated: updatedCount,
-      unchanged: unchangedCount,
-      deleted: deletedCount,
-      failed: failedCount,
-      updatedLiveJson: updatedLiveJson,
-    };
-    Logger.log(
-      'autoSyncRemindersToCalendar 完成：新增 ' + createdCount
-      + '、更新 ' + updatedCount
-      + '、無異動略過 ' + unchangedCount
-      + '、移除已完成/已刪除/重複 ' + deletedCount
-      + '、失敗 ' + failedCount
-    );
-    return summary;
+    return runAutoSyncRemindersToCalendar_({});
   } finally {
     lock.releaseLock();
   }
@@ -1806,15 +1822,22 @@ function doPost(e) {
       return jsonOut_(handleSyncCalendar_(req));
     }
 
+    if (action === 'fullSyncCalendar') {
+      return jsonOut_(runAutoSyncRemindersToCalendar_({
+        remindersOverride: Array.isArray(req.reminders) ? req.reminders : null,
+      }));
+    }
+
     const folder = getOrCreateFolder_();
 
     if (action === 'ping') {
       const live = findFile_(folder, LIVE_FILE_NAME);
       return jsonOut_({
         ok: true,
-        version: '1.0.20',
+        version: '1.1.2-beta',
         supportsLockedBackups: true,
         supportsCalendarSync: true,
+        supportsFullCalendarSync: true,
         supportsReportShare: true,
         calendarName: CRM_CALENDAR_NAME,
         folderName: FOLDER_NAME,
@@ -2108,7 +2131,7 @@ async function syncReminderToCalendar(op, reminder) {
 }
 
 async function syncAllOpenRemindersToCalendar() {
-  if (!isCloudConfigured()) return { ok: false, error: '尚未設定 Google 硬碟 GAS 雲端連線。', synced: 0, failed: 0 };
+  if (!isCloudConfigured()) return { ok: false, error: '尚未設定 Google 硬碟 GAS 雲端連線。', synced: 0, failed: 0, total: 0, fullSync: null };
   const targets = (db.reminders || []).filter((r) => r.status !== 'done' && Boolean(r.dueDate));
   let synced = 0;
   let failed = 0;
@@ -2117,7 +2140,45 @@ async function syncAllOpenRemindersToCalendar() {
     if (res && res.ok) synced++;
     else failed++;
   }
-  return { ok: failed === 0, total: targets.length, synced, failed };
+  // 追加呼叫 fullSyncCalendar：鏡像清理「CRM 待辦」副行事曆中已不存在於目前 CRM 清單的 CRM_REF: 殘留事件
+  let fullSync = { ok: false, deleted: 0, unsupported: false, error: '' };
+  try {
+    const fsRes = await cloudRequest({
+      action: 'fullSyncCalendar',
+      reminders: (db.reminders || []).map((r) => ({
+        id: r.id,
+        title: r.title,
+        dueDate: r.dueDate,
+        dueTime: r.dueTime || '',
+        status: r.status,
+        priority: r.priority || '',
+        sourceType: r.sourceType || '',
+        gcalEventId: r.gcalEventId || '',
+      })),
+    });
+    if (fsRes && fsRes.ok) {
+      fullSync = {
+        ok: true,
+        deleted: Number(fsRes.deleted) || 0,
+        created: Number(fsRes.created) || 0,
+        updated: Number(fsRes.updated) || 0,
+        unchanged: Number(fsRes.unchanged) || 0,
+        unsupported: false,
+        error: '',
+      };
+    } else {
+      const errMsg = String(fsRes?.error || '');
+      fullSync = {
+        ok: false,
+        deleted: 0,
+        unsupported: errMsg.includes('不支援') || errMsg.includes('unknown'),
+        error: errMsg,
+      };
+    }
+  } catch (err) {
+    fullSync = { ok: false, deleted: 0, unsupported: false, error: String(err?.message || err) };
+  }
+  return { ok: failed === 0, total: targets.length, synced, failed, fullSync };
 }
 
 function openCloudConflictModal(conflictInfo) {
@@ -3580,7 +3641,7 @@ function openDataModal() {
           <button id="btn-clear-all" class="px-2.5 py-1 text-xs font-bold btn-danger-outline">清空全部資料</button>
         </div>
         <div class="flex justify-between items-center">
-          <span class="text-xs text-[var(--muted-foreground)]">重置為 v1.1.1 示範資料庫</span>
+          <span class="text-xs text-[var(--muted-foreground)]">重置為 v1.1.2-beta 示範資料庫</span>
           <button id="btn-reset" class="text-xs font-semibold text-[var(--primary)] hover:underline">還原預設範例</button>
         </div>
       </div>
@@ -3620,15 +3681,24 @@ function openDataModal() {
       return;
     }
     testMsgEl.className = 'text-xs p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]';
-    testMsgEl.textContent = '正在同步所有進行中待辦至獨立「CRM 待辦」副行事曆...';
+    testMsgEl.textContent = '正在同步進行中待辦並清理「CRM 待辦」副行事曆殘留事件...';
     const res = await syncAllOpenRemindersToCalendar();
+    const fs = res.fullSync || {};
     if (res.failed === 0) {
-      testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft font-semibold';
-      testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦至「CRM 待辦」副行事曆（未指定時間預設排於當天 21:00–21:30）。`;
+      if (fs.ok) {
+        testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft font-semibold';
+        testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦至「CRM 待辦」副行事曆，並鏡像清理 ${fs.deleted || 0} 筆已不存在於 CRM 的殘留事件（未指定時間預設排於當天 21:00–21:30）。`;
+      } else if (fs.unsupported) {
+        testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft';
+        testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦；但雲端 GAS 尚未支援 fullSyncCalendar 鏡像清理，請複製下方 v1.1.2-beta GAS 腳本並「管理部署作業 → 建立新版本」重新部署。`;
+      } else {
+        testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft';
+        testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦，但鏡像清理未完成（${fs.error || '請確認 GAS 版本與授權'}）。`;
+      }
       render();
     } else {
       testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft';
-      testMsgEl.textContent = `同步完成：成功 ${res.synced} 筆、失敗 ${res.failed} 筆（請確認 GAS 已升級為 v1.0.20 並授權日曆權限）。`;
+      testMsgEl.textContent = `同步完成：成功 ${res.synced} 筆、失敗 ${res.failed} 筆${fs.ok ? `、清理殘留 ${fs.deleted || 0} 筆` : ''}（請確認 GAS 已升級為 v1.1.2-beta 並授權日曆權限）。`;
       render();
     }
   };
@@ -3644,7 +3714,7 @@ function openDataModal() {
   document.getElementById('btn-copy-gas').onclick = () => {
     const scriptText = buildGasScript(tokEl.value.trim());
     navigator.clipboard?.writeText(scriptText).catch(() => {});
-    showToast('已複製 Google Apps Script v1.0.20 腳本（含你的密鑰）');
+    showToast('已複製 Google Apps Script v1.1.2-beta 腳本（含你的密鑰）');
   };
   document.getElementById('btn-cloud-save-test').onclick = async () => {
     syncCfgFromInputs();
@@ -3666,8 +3736,10 @@ function openDataModal() {
           ? '｜鎖檔快照已就緒 ✓'
           : '｜⚠ 請更新 GAS 腳本以啟用鎖檔快照';
         const calStatus = res.supportsCalendarSync
-          ? `｜「${res.calendarName || 'CRM 待辦'}」副行事曆同步已就緒 ✓`
-          : '｜⚠ 請複製 v1.0.20 GAS 腳本並「管理部署作業 → 建立新版本」以啟用「CRM 待辦」副行事曆同步';
+          ? (res.supportsFullCalendarSync
+            ? `｜「${res.calendarName || 'CRM 待辦'}」副行事曆同步＋鏡像清理已就緒 ✓`
+            : `｜「${res.calendarName || 'CRM 待辦'}」副行事曆同步已就緒（⚠ 更新 v1.1.2-beta GAS 可啟用殘留事件鏡像清理）`)
+          : '｜⚠ 請複製 v1.1.2-beta GAS 腳本並「管理部署作業 → 建立新版本」以啟用「CRM 待辦」副行事曆同步';
         testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft font-semibold';
         testMsgEl.textContent = `✓ 連線成功！資料夾「${res.folderName || 'C.C.LIN_房仲作業系統備份'}」${res.hasLive ? '已有雲端資料庫' : '尚未建立雲端檔'}${driveStatus}${snapStatus}${calStatus}。`;
       } else {
@@ -3745,7 +3817,7 @@ function openDataModal() {
     ui.selectedHouseId = db.houses[0]?.id || null;
     ui.selectedCommId = db.communities[0]?.id || null;
     ui.selectedContactId = db.contacts[0]?.id || null;
-    closeModal(); persist('已還原 v1.1.1 示範資料庫'); render();
+    closeModal(); persist('已還原 v1.1.2-beta 示範資料庫'); render();
   };
 }
 
