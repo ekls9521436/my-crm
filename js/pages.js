@@ -656,15 +656,15 @@ function inferCityFromDistrict(distName) {
   return '';
 }
 
-function createDefaultMarketSandboxInputs() {
+function createDefaultMarketSandboxInputs(defaultDistrict = '中山區') {
   return {
     prop: {
-      district: '中山區',
-      road: '南京東路二段',
-      price: '2680',
-      rooms: '2',
-      size: '27',
-      age: '22',
+      district: defaultDistrict,
+      road: '',
+      price: '',
+      rooms: '',
+      size: '',
+      age: '',
       buildingType: '電梯大樓',
     },
   };
@@ -686,8 +686,19 @@ const marketSandbox = {
   propOnlyHasMarket: false,
   propSort: 'default', // 'default' | 'score_desc' | 'score_asc'
   propListScrollTop: 0,
-  ...createDefaultMarketSandboxInputs(),
+  ...createDefaultMarketSandboxInputs('中山區'),
 };
+
+function getDashboardSelectedAreaName() {
+  if (marketSandbox.scope === 'taipei') return marketSandbox.selectedTaipeiDist || '中山區';
+  if (marketSandbox.scope === 'ntpc') return marketSandbox.selectedNtpcDist || '新北全區';
+  return marketSandbox.selectedCity || '全台';
+}
+
+function syncAnalysisDistrictFromDashboard() {
+  if (!marketSandbox.prop) marketSandbox.prop = createDefaultMarketSandboxInputs(getDashboardSelectedAreaName()).prop;
+  else marketSandbox.prop.district = getDashboardSelectedAreaName();
+}
 
 function normalizeMarketTypeKey(rawType) {
   const s = String(rawType || '').trim();
@@ -716,24 +727,63 @@ function captureMarketListScroll() {
   if (pl) marketSandbox.propListScrollTop = pl.scrollTop;
 }
 
-function formatMarketRefWindowLabel(data) {
+function formatMarketRefWindowLabel(data, distData) {
   if (!data || typeof data !== 'object') return '';
-  const explicit = String(data.dataPeriod || data.refPeriod || data.sourcePeriod || '').trim();
-  if (explicit) return explicit;
-  const m = Number(data.windowMonths);
-  if (!Number.isFinite(m) || m <= 0) return '';
+
+  const pickActualPeriod = (obj) => {
+    if (!obj || typeof obj !== 'object') return '';
+    // 1) 明確的期間／批次回傳字串
+    const strKeys = ['dataPeriod', 'refPeriod', 'sourcePeriod', 'tradePeriod', 'period', 'releasePeriod', 'batch', 'week'];
+    for (const k of strKeys) {
+      const v = String(obj[k] || '').trim();
+      if (v) return v;
+    }
+    if (typeof obj.dateRange === 'string' && obj.dateRange.trim()) {
+      return obj.dateRange.trim();
+    }
+    // 2) 明確的起迄日期物件（{ start/from/min, end/to/max }）
+    const rangeObjs = [obj.tradeDateRange, obj.dataRange, obj.periodRange, typeof obj.dateRange === 'object' ? obj.dateRange : null];
+    for (const ro of rangeObjs) {
+      if (!ro || typeof ro !== 'object') continue;
+      const s = String(ro.start || ro.from || ro.min || '').trim();
+      const e = String(ro.end || ro.to || ro.max || '').trim();
+      if (s && e) return s === e ? s : `${s} ～ ${e}`;
+      if (s || e) return s || e;
+    }
+    // 3) 明確的起迄日期成對欄位
+    const pairKeys = [
+      ['dataStartDate', 'dataEndDate'],
+      ['tradeDateMin', 'tradeDateMax'],
+      ['minTradeDate', 'maxTradeDate'],
+      ['startDate', 'endDate'],
+      ['dateFrom', 'dateTo'],
+    ];
+    for (const [k1, k2] of pairKeys) {
+      const s = String(obj[k1] || '').trim();
+      const e = String(obj[k2] || '').trim();
+      if (s && e) return s === e ? s : `${s} ～ ${e}`;
+      if (s || e) return s || e;
+    }
+    // 4) 單一實際資料日期欄位
+    const singleKeys = ['dataDate', 'asOfDate', 'releaseDate', 'batchDate', 'snapshotDate'];
+    for (const k of singleKeys) {
+      const v = String(obj[k] || '').trim();
+      if (v) return v;
+    }
+    return '';
+  };
+
+  // 優先採用該區域本身帶有的實際日期區間，其次採用全檔頂層實際日期區間
+  const actual = pickActualPeriod(distData) || pickActualPeriod(data);
+  if (actual) return actual;
+
+  // 若 JSON 未提供實際起迄日期，絕不以 windowMonths 推算「近 X 個月」，改照實呈現來源與彙整日期
+  const srcName = String(data.source || data.engine || '').trim();
   const up = String(data.updatedAt || '').trim();
-  const match = up.match(/^(\d{4})-(\d{2})/);
-  if (match) {
-    const endY = Number(match[1]);
-    const endM = Number(match[2]);
-    const startDate = new Date(endY, endM - 1 - m, 1);
-    const sY = startDate.getFullYear();
-    const sM = String(startDate.getMonth() + 1).padStart(2, '0');
-    const eM = String(endM).padStart(2, '0');
-    return `近 ${m} 個月（${sY}/${sM}–${endY}/${eM}）`;
-  }
-  return `近 ${m} 個月`;
+  if (srcName) return up ? `${srcName}（${up} 彙整）` : srcName;
+  const ver = String(data.version || '').trim();
+  if (ver) return up ? `V${ver.replace(/^v/i, '')}（${up} 彙整）` : `V${ver.replace(/^v/i, '')}`;
+  return up ? `${up} 彙整資料` : '';
 }
 
 function getNormalizedCitiesMap(marketData) {
@@ -991,14 +1041,42 @@ function getAvailableMarketDistrictNames(marketData) {
   return Object.keys(marketData.districts).filter((k) => Number(marketData.districts[k]?.sampleCount || 0) > 0);
 }
 
+function resolveMarketAreaForAnalysis(areaName, marketData) {
+  if (!marketData) return null;
+  const raw = String(areaName || '').trim();
+  if (!raw) return null;
+  // 1) 優先比對雙北行政區
+  const distHit = resolveMarketDistrictData(raw, marketData);
+  if (distHit) {
+    return {
+      key: distHit.key,
+      label: `${distHit.data.city || ''}${distHit.data.district || distHit.key}`,
+      data: distHit.data,
+    };
+  }
+  // 2) 支援看板全區／縣市／全台連動
+  const norm = normalizeTaiwanCity(raw);
+  if (norm === '全台' || norm === '全國') {
+    if (marketData.national && Number(marketData.national.sampleCount || 0) > 0) {
+      return { key: '全台', label: '全台', data: marketData.national };
+    }
+  }
+  const citiesMap = getNormalizedCitiesMap(marketData);
+  const cityAlias = norm === '台北全區' ? '台北市' : norm === '新北全區' ? '新北市' : norm;
+  if (citiesMap[cityAlias] && Number(citiesMap[cityAlias].sampleCount || 0) > 0) {
+    return { key: cityAlias, label: cityAlias, data: citiesMap[cityAlias] };
+  }
+  return null;
+}
+
 function calcUnitPriceDiffInsight(priceWan, sizePing, districtName, buildingType, marketData) {
   const p = toNullableNumber(priceWan);
   const sz = toNullableNumber(sizePing);
   if (p === null || p <= 0 || sz === null || sz <= 0) return null;
   const unitPrice = p / sz;
-  const distHit = resolveMarketDistrictData(districtName, marketData);
+  const areaHit = resolveMarketAreaForAnalysis(districtName, marketData);
   const typeKey = normalizeMarketTypeKey(buildingType) || '其他';
-  const dObj = distHit?.data || null;
+  const dObj = areaHit?.data || null;
   const refAvg = dObj?.avgUnitPrice ? toNullableNumber(dObj.avgUnitPrice[typeKey]) : null;
   const refMedian = (dObj?.medianUnitPrice && typeof dObj.medianUnitPrice === 'object')
     ? toNullableNumber(dObj.medianUnitPrice[typeKey])
@@ -1014,7 +1092,7 @@ function calcUnitPriceDiffInsight(priceWan, sizePing, districtName, buildingType
     else if (unitPrice <= p75) bandStatus = 'in';
     else bandStatus = 'above';
   }
-  const distLabel = distHit ? `${distHit.data.city || ''}${distHit.data.district || distHit.key}` : (districtName || '該區');
+  const distLabel = areaHit ? areaHit.label : (districtName || '該區');
   const diffPct = (refAvg !== null && refAvg > 0) ? ((unitPrice - refAvg) / refAvg) * 100 : null;
   return {
     unitPrice,
@@ -1026,7 +1104,7 @@ function calcUnitPriceDiffInsight(priceWan, sizePing, districtName, buildingType
     bandStatus,
     typeKey,
     distLabel,
-    hasMarketData: Boolean(distHit),
+    hasMarketData: Boolean(areaHit),
   };
 }
 
@@ -1233,8 +1311,8 @@ function renderMarketAnalysisReport(target, marketData) {
     `;
   }
 
-  const distHit = resolveMarketDistrictData(target.district, marketData);
-  if (!distHit) {
+  const areaHit = resolveMarketAreaForAnalysis(target.district, marketData);
+  if (!areaHit) {
     const avail = getAvailableMarketDistrictNames(marketData);
     return `
       <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5 text-xs">
@@ -1247,8 +1325,8 @@ function renderMarketAnalysisReport(target, marketData) {
     `;
   }
 
-  const dObj = distHit.data;
-  const distLabel = `${dObj.city || ''}${dObj.district || distHit.key}`;
+  const dObj = areaHit.data;
+  const distLabel = areaHit.label;
   const typeKey = normalizeMarketTypeKey(target.buildingType) || '其他';
 
   // 1. 產品主力定位（建物類型 + 坪數帶）
@@ -1969,7 +2047,7 @@ function renderMarketCalculatorBody(engineReady) {
     <div class="space-y-3">
       <div class="flex flex-wrap items-center justify-end gap-1.5">
         <button type="button" id="btn-market-hot-preset" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] whitespace-nowrap">✨ 帶入目前看板區域最熱門</button>
-        <button type="button" id="btn-market-reset" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] whitespace-nowrap">↺ 還原示範</button>
+        <button type="button" id="btn-market-reset" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] whitespace-nowrap">↺ 清空條件</button>
         <button type="button" id="btn-market-calc" class="px-3.5 py-1.5 rounded-lg text-xs font-bold btn-primary whitespace-nowrap">🔍 更新分析</button>
       </div>
 
@@ -2030,7 +2108,7 @@ function renderMarketPanel() {
   const priceRangeP25P75 = (distData && distData.priceRangeP25P75 && typeof distData.priceRangeP25P75 === 'object') ? distData.priceRangeP25P75 : {};
   const availTypes = getAvailableBuildingTypesForSummary(distData);
   const quickChips = getAvailableMarketQuickChips(data);
-  const refWindowLabel = formatMarketRefWindowLabel(data);
+  const refWindowLabel = formatMarketRefWindowLabel(data, distData);
   const activeCalcTab = marketSandbox.calcTab === 'analysis' || marketSandbox.calcTab === 'sandbox' ? 'analysis' : 'prop';
 
   const typeGridCls = availTypes.length <= 1
@@ -6076,6 +6154,7 @@ function bindEvents() {
       if (marketSandbox.scope === 'taipei') marketSandbox.selectedTaipeiDist = selMarketArea.value;
       else if (marketSandbox.scope === 'ntpc') marketSandbox.selectedNtpcDist = selMarketArea.value;
       else marketSandbox.selectedCity = selMarketArea.value;
+      syncAnalysisDistrictFromDashboard();
       render();
     };
   }
@@ -6139,7 +6218,7 @@ function bindEvents() {
       }
       if (validationErrors.length) {
         showToast(`數值有誤：${validationErrors[0] || '請檢查輸入條件'}`);
-      } else if (!resolveMarketDistrictData(target.district, marketSandbox.data)) {
+      } else if (!resolveMarketAreaForAnalysis(target.district, marketSandbox.data)) {
         showToast(`尚無「${target.district || '該區'}」實價行情資料`);
       } else {
         showToast('已更新市場分析');
@@ -6149,10 +6228,10 @@ function bindEvents() {
   const btnMarketReset = document.getElementById('btn-market-reset');
   if (btnMarketReset) {
     btnMarketReset.onclick = () => {
-      const defaults = createDefaultMarketSandboxInputs();
+      const defaults = createDefaultMarketSandboxInputs(getDashboardSelectedAreaName());
       marketSandbox.prop = defaults.prop;
       render();
-      showToast('已還原中山區示範數值');
+      showToast('已清空分析條件');
     };
   }
 
@@ -6166,7 +6245,7 @@ function bindEvents() {
       else if (a === 'sales-sub') { ui.salesSub = btn.dataset.sub; ui.mobileDetailOpen = false; render(); }
       else if (a === 'dev-sub') { ui.devSub = btn.dataset.sub; ui.mobileDetailOpen = false; render(); if (ui.devSub === 'market' && marketSandbox.status === 'idle') loadMarketSummary(false); }
       else if (a === 'market-reload') { captureMarketListScroll(); loadMarketSummary(true); }
-      else if (a === 'market-scope') { captureMarketListScroll(); marketSandbox.scope = btn.dataset.scope; render(); }
+      else if (a === 'market-scope') { captureMarketListScroll(); marketSandbox.scope = btn.dataset.scope; syncAnalysisDistrictFromDashboard(); render(); }
       else if (a === 'market-jump-area') {
         captureMarketListScroll();
         const sc = btn.dataset.scope;
@@ -6174,6 +6253,7 @@ function bindEvents() {
         if (sc === 'taipei') { marketSandbox.scope = 'taipei'; marketSandbox.selectedTaipeiDist = v; }
         else if (sc === 'ntpc') { marketSandbox.scope = 'ntpc'; marketSandbox.selectedNtpcDist = v; }
         else { marketSandbox.scope = 'national'; marketSandbox.selectedCity = v; }
+        syncAnalysisDistrictFromDashboard();
         render();
       }
       else if (a === 'market-calc-tab') { captureMarketListScroll(); marketSandbox.calcTab = btn.dataset.tab === 'analysis' ? 'analysis' : 'prop'; render(); }
