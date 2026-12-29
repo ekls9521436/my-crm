@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.2 — 核心資料/工具、雲端同步、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步與簡報分享設定
+// C.C.LIN.房仲作業系統 v1.1.3 — 核心資料/工具、雲端同步、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步與簡報分享設定
 
 const STORAGE_KEY = 'zhongshan_crm_v1_frozen';
 const CLOUD_CFG_KEY = 'cclin_crm_cloud_cfg_v1';
@@ -1068,8 +1068,8 @@ let ui = {
   houseParkFilter: '全部',
   houseShowCompany: false,
   commShowGeneral: false,
-  searchSales: '台北 中山',
-  searchDev: '台北 中山',
+  searchSales: '台北',
+  searchDev: '台北',
   searchDevHouse: '',
   searchComm: '',
   searchRel: '',
@@ -3854,7 +3854,7 @@ function openDataModal() {
           <button id="btn-clear-all" class="px-2.5 py-1 text-xs font-bold btn-danger-outline">清空全部資料</button>
         </div>
         <div class="flex justify-between items-center">
-          <span class="text-xs text-[var(--muted-foreground)]">重置為 v1.1.2 示範資料庫</span>
+          <span class="text-xs text-[var(--muted-foreground)]">重置為 v1.1.3 示範資料庫</span>
           <button id="btn-reset" class="text-xs font-semibold text-[var(--primary)] hover:underline">還原預設範例</button>
         </div>
       </div>
@@ -4030,7 +4030,7 @@ function openDataModal() {
     ui.selectedHouseId = db.houses[0]?.id || null;
     ui.selectedCommId = db.communities[0]?.id || null;
     ui.selectedContactId = db.contacts[0]?.id || null;
-    closeModal(); persist('已還原 v1.1.2 示範資料庫'); render();
+    closeModal(); persist('已還原 v1.1.3 示範資料庫'); render();
   };
 }
 
