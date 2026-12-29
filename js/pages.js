@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.2-beta — 核心分頁（銷售、開發／經營／市調獨立沙盒、關係）、各類業務 Modal 與主畫面事件綁定
+// C.C.LIN.房仲作業系統 v1.1.2 — 核心分頁（銷售、開發／經營／市調唯讀沙盒、關係）、各類業務 Modal 與主畫面事件綁定
 
 // =========================================================================
 // 8. Render: 2. 銷售 (配對 / 庫存房源 Listing；買方需求統一由「4. 關係」維護)
@@ -58,6 +58,7 @@ function renderMatchPanel() {
       ${list.length === 0 ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-6 text-center text-sm text-[var(--muted-foreground)]">目前沒有符合篩選條件的配對。</div>` : list.map((m) => {
         const offers = m.match ? db.offerHistory.filter((o) => o.matchId === m.match.id) : [];
         const buyerTag = isExternalBuyerDemand(m.demand) ? '同業配合' : '自客';
+        const urg = m.demand.urgency || '中';
         return `
           <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -65,6 +66,7 @@ function renderMatchPanel() {
                 <span class="px-2 py-0.5 rounded-full text-xs font-bold ${ROLE_CLS[m.role]}">${m.role}</span>
                 <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${SRC_CLS[m.listing.source]}">${m.listing.source}案</span>
                 <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${m.fitCls}">${m.fitTier} (${m.score})</span>
+                ${urg === '高' ? `<span class="px-2 py-0.5 rounded-full text-xs font-bold tint-error">🔥 高急迫</span>` : ''}
                 ${m.isPriceDropNewFit ? `<span class="px-2 py-0.5 rounded-full text-xs font-bold tint-error">降價新符合！</span>` : ''}
               </div>
               <span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-muted">${esc(m.stage)}</span>
@@ -135,9 +137,17 @@ function renderSalesDemandPanel() {
           ${sorted.map((d) => {
             const buyer = getContact(d.buyerContactId);
             const isExt = isExternalBuyerDemand(d);
+            const urg = d.urgency || '中';
             const updatedDate = String(d.updatedAt || d.createdAt || '').slice(0, 10);
             const dists = (d.prefDistricts || []).join('、') || '不限';
             const types = (d.prefTypes || []).join('、') || '不限';
+            const advBits = [];
+            if (d.roadKeywords) advBits.push(`路段：${d.roadKeywords}`);
+            if (toNullableNumber(d.roomsMin) !== null || toNullableNumber(d.roomsMax) !== null) advBits.push(`${d.roomsMin ?? '不限'}–${d.roomsMax ?? '不限'}房`);
+            if (toNullableNumber(d.sizeMin) !== null || toNullableNumber(d.sizeMax) !== null) advBits.push(`權狀 ${d.sizeMin ?? '不限'}–${d.sizeMax ?? '不限'}坪`);
+            if (toNullableNumber(d.maxAge) !== null) advBits.push(`屋齡 ≤${d.maxAge}年`);
+            if (Array.isArray(d.floorAvoid) && d.floorAvoid.length) advBits.push(`排除：${d.floorAvoid.join('/')}`);
+            if (toNullableNumber(d.downPayment) !== null) advBits.push(`自備 ${d.downPayment}萬`);
             const noteText = [d.mustHave, d.dealBreaker ? `抗性：${d.dealBreaker}` : ''].filter(Boolean).join('｜');
             return `
               <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2 card-hover">
@@ -145,6 +155,7 @@ function renderSalesDemandPanel() {
                   <div class="min-w-0 flex flex-wrap items-center gap-1.5">
                     <button type="button" data-act="jump-entity" data-type="demand" data-id="${d.id}" class="font-bold text-sm text-[var(--foreground)] hover:text-[var(--primary)] truncate">${esc(buyer?.name || '未指派買方')}</button>
                     <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${isExt ? 'tint-warning' : 'tint-success'} shrink-0">${isExt ? '同業配合' : '自客'}</span>
+                    <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${URGENCY_CLS[urg] || 'tint-muted'} shrink-0">急迫：${esc(urg)}</span>
                     <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold tint-muted shrink-0">${esc(d.status || '正常看屋')}</span>
                   </div>
                   ${updatedDate ? `<span class="text-[11px] text-[var(--muted-foreground)] shrink-0 tabular-nums">${esc(updatedDate)}</span>` : ''}
@@ -157,6 +168,7 @@ function renderSalesDemandPanel() {
                   ${d.parkingPref && d.parkingPref !== '不限' ? `<span>🚗 ${esc(d.parkingPref)}</span>` : ''}
                 </div>
 
+                ${advBits.length ? `<div class="text-[11px] text-[var(--primary)] flex flex-wrap gap-x-2 gap-y-0.5">${advBits.map((b) => `<span>• ${esc(b)}</span>`).join('')}</div>` : ''}
                 ${noteText ? `<div class="text-xs text-[var(--muted-foreground)] leading-relaxed break-words">📝 ${esc(noteText)}</div>` : ''}
 
                 <div class="flex items-center justify-between gap-2 pt-2 border-t border-[var(--card-border)] text-xs">
@@ -303,7 +315,9 @@ function renderListingPanel() {
               </div>
               <div>
                 <div class="text-lg font-bold">${esc(selHouse?.title || '')}</div>
-                <div class="text-xs text-[var(--muted-foreground)] mt-0.5">${esc(selHouse?.city || '台北市')}${esc(selHouse?.district || '')} ${esc(selHouse?.addressRaw || '')} · ${esc(selHouse?.buildingType || '')} · 權狀 ${selHouse?.pingTotal || 0} 坪（主建 ${selHouse?.pingMain || 0} 坪）· ${selHouse?.parkingType || '無'}車位</div>
+                <div class="text-xs text-[var(--muted-foreground)] mt-0.5">
+                  ${esc(selHouse?.city || '台北市')}${esc(selHouse?.district || '')} ${esc(selHouse?.addressRaw || '')} · ${esc(selHouse?.buildingType || '')} · 權狀 ${selHouse?.pingTotal || 0} 坪（主建 ${selHouse?.pingMain || 0} 坪）${toNullableNumber(selHouse?.rooms) !== null ? ` · ${selHouse.rooms}房` : ''}${toNullableNumber(selHouse?.floor) !== null ? ` · ${selHouse.floor}F${toNullableNumber(selHouse?.floorTotal) !== null ? `/${selHouse.floorTotal}F` : ''}` : ''}${selHouse?.hasElevator ? ` · ${selHouse.hasElevator === '有' ? '有電梯' : '無電梯'}` : ''}${calcHouseAge(selHouse?.builtDate) !== null ? ` · 屋齡約 ${calcHouseAge(selHouse.builtDate)} 年` : ''} · ${selHouse?.parkingType || '無'}車位
+                </div>
               </div>
 
               <!-- 案件來源單選標籤 -->
@@ -633,57 +647,143 @@ function createDefaultMarketSandboxInputs() {
   };
 }
 
-// 獨立沙盒狀態（僅存於記憶體，不寫入 db / localStorage，不影響任何既有模組）
+// 唯讀獨立沙盒狀態（僅存於記憶體，不寫入 db / localStorage，不影響任何既有模組）
 const marketSandbox = {
   status: 'idle', // 'idle' | 'loading' | 'ready' | 'error'
   error: '',
   data: null,
   selectedDistrict: '中山區',
+  calcTab: 'prop', // 'prop' | 'demand' | 'sandbox'
+  sandboxSub: 'prop', // 'prop' | 'demand' (試算內一次只顯示其中一組表單)
+  selectedPropRef: '', // 'listing:<id>' | 'dev:<id>'
+  selectedDemandId: '',
   ...createDefaultMarketSandboxInputs(),
-  scores: null,
 };
 
-function computeMarketSandboxScores() {
-  const engine = typeof window !== 'undefined' ? window.CCLinMarketEngine : null;
-  if (!engine || typeof engine.calcInternalMatchScore !== 'function') {
-    marketSandbox.scores = null;
-    return null;
+function normalizeMarketTypeKey(rawType) {
+  const s = String(rawType || '').trim();
+  if (!s) return '';
+  if (s.includes('套房')) return '套房';
+  if (s.includes('住宅大樓') || s.includes('電梯大樓') || s.includes('大樓')) return '電梯大樓';
+  if (s.includes('華廈')) return '華廈';
+  if (s.includes('公寓')) return '公寓';
+  return '其他';
+}
+
+function resolveMarketDistrictData(districtName, marketData) {
+  if (!marketData || !marketData.districts) return null;
+  const map = marketData.districts;
+  const target = String(districtName || '').trim();
+  if (target && map[target]) return { key: target, data: map[target] };
+  if (target) {
+    const k = Object.keys(map).find((dk) => target.includes(dk) || dk.includes(target));
+    if (k) return { key: k, data: map[k] };
   }
-  const p = {
+  return null;
+}
+
+function calcUnitPriceDiffInsight(priceWan, sizePing, districtName, buildingType, marketData) {
+  const p = toNullableNumber(priceWan);
+  const sz = toNullableNumber(sizePing);
+  if (p === null || p <= 0 || sz === null || sz <= 0) return null;
+  const unitPrice = p / sz;
+  const distHit = resolveMarketDistrictData(districtName, marketData);
+  const typeKey = normalizeMarketTypeKey(buildingType) || '其他';
+  const refAvg = distHit?.data?.avgUnitPrice ? toNullableNumber(distHit.data.avgUnitPrice[typeKey]) : null;
+  const distLabel = distHit ? `${distHit.data.city || ''}${distHit.data.district || distHit.key}` : (districtName || '該區');
+  if (refAvg !== null && refAvg > 0) {
+    const diffPct = ((unitPrice - refAvg) / refAvg) * 100;
+    return { unitPrice, refAvg, diffPct, typeKey, distLabel };
+  }
+  return { unitPrice, refAvg: null, diffPct: null, typeKey, distLabel };
+}
+
+function buildSandboxPropTarget() {
+  return {
     district: String(marketSandbox.prop.district || '').trim(),
     road: String(marketSandbox.prop.road || '').trim(),
-    price: marketSandbox.prop.price === '' ? null : Number(marketSandbox.prop.price),
-    rooms: marketSandbox.prop.rooms === '' ? null : Number(marketSandbox.prop.rooms),
-    size: marketSandbox.prop.size === '' ? null : Number(marketSandbox.prop.size),
-    age: marketSandbox.prop.age === '' ? null : Number(marketSandbox.prop.age),
+    price: toNullableNumber(marketSandbox.prop.price),
+    rooms: toNullableNumber(marketSandbox.prop.rooms),
+    size: toNullableNumber(marketSandbox.prop.size),
+    age: toNullableNumber(marketSandbox.prop.age),
     buildingType: String(marketSandbox.prop.buildingType || '').trim(),
   };
-  const d = {
+}
+
+function buildSandboxDemandTarget() {
+  return {
     district: String(marketSandbox.demand.district || '').trim(),
     roadKeywords: String(marketSandbox.demand.roadKeywords || '').trim(),
-    budgetMin: marketSandbox.demand.budgetMin === '' ? null : Number(marketSandbox.demand.budgetMin),
-    budgetMax: marketSandbox.demand.budgetMax === '' ? null : Number(marketSandbox.demand.budgetMax),
-    roomsMin: marketSandbox.demand.roomsMin === '' ? null : Number(marketSandbox.demand.roomsMin),
-    roomsMax: marketSandbox.demand.roomsMax === '' ? null : Number(marketSandbox.demand.roomsMax),
-    sizeMin: marketSandbox.demand.sizeMin === '' ? null : Number(marketSandbox.demand.sizeMin),
-    sizeMax: marketSandbox.demand.sizeMax === '' ? null : Number(marketSandbox.demand.sizeMax),
-    maxAge: marketSandbox.demand.maxAge === '' ? null : Number(marketSandbox.demand.maxAge),
+    budgetMin: toNullableNumber(marketSandbox.demand.budgetMin),
+    budgetMax: toNullableNumber(marketSandbox.demand.budgetMax),
+    roomsMin: toNullableNumber(marketSandbox.demand.roomsMin),
+    roomsMax: toNullableNumber(marketSandbox.demand.roomsMax),
+    sizeMin: toNullableNumber(marketSandbox.demand.sizeMin),
+    sizeMax: toNullableNumber(marketSandbox.demand.sizeMax),
+    maxAge: toNullableNumber(marketSandbox.demand.maxAge),
     buildingType: String(marketSandbox.demand.buildingType || '').trim(),
   };
-  const internal = engine.calcInternalMatchScore(p, d);
-  const hasMarketData = Boolean(marketSandbox.data && marketSandbox.data.districts);
-  const propMarketFit = hasMarketData ? engine.calcMarketFitScore(p, marketSandbox.data) : null;
-  const demandMarketFit = hasMarketData ? engine.calcMarketFitScore(d, marketSandbox.data) : null;
-  marketSandbox.scores = { internal, propMarketFit, demandMarketFit };
-  return marketSandbox.scores;
+}
+
+function calcMarketFitSafe(target) {
+  const engine = typeof window !== 'undefined' ? window.CCLinMarketEngine : null;
+  if (!engine || typeof engine.calcMarketFitScore !== 'function') return null;
+  if (!marketSandbox.data || !marketSandbox.data.districts || !target) return null;
+  return engine.calcMarketFitScore(target, marketSandbox.data);
+}
+
+function getCrmPropertyOptionsForMarket() {
+  const listings = (db.listings || [])
+    .filter((l) => ['銷售中', '收斡議價中', '暫停銷售'].includes(l.status))
+    .map((l) => {
+      const h = getHouse(l.houseId);
+      if (!h) return null;
+      return {
+        ref: `listing:${l.id}`,
+        group: 'listing',
+        label: `[${l.source}案] ${getHouseDisplayTitle(h)}｜${h.district || ''}${l.priceAsk ? `・${l.priceAsk}萬` : ''}${h.pingTotal ? `・${h.pingTotal}坪` : ''}`,
+        house: h,
+        price: toNullableNumber(l.priceAsk) > 0 ? Number(l.priceAsk) : null,
+        sourceLabel: `${l.source}庫存（${l.status}）`,
+      };
+    })
+    .filter(Boolean);
+
+  const devCases = (db.devCases || [])
+    .filter((dv) => !['已簽回', '結案／無意願'].includes(dv.status))
+    .map((dv) => {
+      const h = getHouse(dv.houseId);
+      if (!h) return null;
+      return {
+        ref: `dev:${dv.id}`,
+        group: 'dev',
+        label: `[開發] ${getHouseDisplayTitle(h)}｜${h.district || ''}${dv.estPriceAsk ? `・估${dv.estPriceAsk}萬` : ''}${h.pingTotal ? `・${h.pingTotal}坪` : ''}`,
+        house: h,
+        price: toNullableNumber(dv.estPriceAsk) > 0 ? Number(dv.estPriceAsk) : null,
+        sourceLabel: `開發案件（${dv.status}）`,
+      };
+    })
+    .filter(Boolean);
+
+  return { listings, devCases, all: [...listings, ...devCases] };
+}
+
+function getCrmDemandOptionsForMarket() {
+  return (db.buyerDemands || []).map((d) => {
+    const buyer = getContact(d.buyerContactId);
+    const dists = (d.prefDistricts || []).join('/') || '不限';
+    const urg = d.urgency || '中';
+    return {
+      id: d.id,
+      demand: d,
+      buyer,
+      label: `${buyer?.name || '未指派買方'}（急迫:${urg}｜預算 ${d.budgetMax || 0}萬｜${dists}｜${(d.prefTypes || [])[0] || '不限'}）`,
+    };
+  });
 }
 
 async function loadMarketSummary(forceReload = false) {
   if (!forceReload && (marketSandbox.status === 'loading' || marketSandbox.status === 'ready')) {
-    if (marketSandbox.status === 'ready' && !marketSandbox.scores) {
-      computeMarketSandboxScores();
-      if (ui.tab === 'dev' && ui.devSub === 'market') render();
-    }
     return;
   }
   marketSandbox.status = 'loading';
@@ -703,12 +803,10 @@ async function loadMarketSummary(forceReload = false) {
       marketSandbox.selectedDistrict = distKeys.includes('中山區') ? '中山區' : (distKeys[0] || '中山區');
     }
     marketSandbox.status = 'ready';
-    computeMarketSandboxScores();
     if (forceReload) showToast('已重新載入最新市場行情數據');
   } catch (err) {
     marketSandbox.status = 'error';
     marketSandbox.error = err?.message || '無法連線取得市場行情數據';
-    computeMarketSandboxScores();
   }
   if (ui.tab === 'dev' && ui.devSub === 'market') render();
 }
@@ -728,7 +826,7 @@ function renderDevSubBar(sub) {
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
         ${isMarket ? `
-          <span class="hidden sm:inline-block px-2 py-1 rounded-lg text-[11px] font-bold tint-primary whitespace-nowrap">Beta 獨立試跑</span>
+          <span class="hidden sm:inline-block px-2 py-1 rounded-lg text-[11px] font-bold tint-primary whitespace-nowrap">唯讀沙盒</span>
           <button type="button" data-act="market-reload" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] shrink-0 whitespace-nowrap">↻ 更新行情</button>
         ` : `
           <button type="button" data-act="${sortAct}" class="px-2 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] shrink-0 whitespace-nowrap" title="切換最新／最舊排序">${sortDir === 'asc' ? '↑ 最舊' : '↓ 最新'}</button>
@@ -758,20 +856,356 @@ function renderMarketScoreTile(label, subLabel, scoreVal) {
       : val >= 60
         ? 'var(--accent)'
         : 'var(--warning)';
-  const tagText = !hasVal ? '待載入' : val >= 80 ? '高契合' : val >= 60 ? '中等' : '偏低';
+  const tagText = !hasVal ? '待載入' : val >= 80 ? '高熱度' : val >= 60 ? '中等' : '偏冷';
   return `
-    <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-3.5 space-y-2 shadow-[0_4px_16px_rgba(0,0,0,0.03)]">
+    <div class="bg-[var(--background)] border border-[var(--border)] rounded-2xl p-3.5 space-y-2">
       <div class="flex items-center justify-between gap-2">
         <span class="text-xs font-bold text-[var(--foreground)] truncate">${esc(label)}</span>
         <span class="px-2 py-0.5 rounded-full text-[11px] font-bold ${hasVal && val >= 80 ? 'tint-success' : hasVal && val >= 60 ? 'tint-primary' : 'tint-muted'} shrink-0">${tagText}</span>
       </div>
-      <div class="flex items-baseline gap-1">
+      <div class="flex items-baseline gap-1.5">
         <span class="text-2xl sm:text-3xl font-extrabold tabular-nums ${toneCls}">${hasVal ? `${val}%` : '—'}</span>
         <span class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(subLabel)}</span>
       </div>
-      <div class="w-full h-2 rounded-full bg-[var(--background)] overflow-hidden border border-[var(--card-border)]">
+      <div class="w-full h-2 rounded-full bg-[var(--card)] overflow-hidden border border-[var(--card-border)]">
         <div class="h-full rounded-full transition-all duration-300" style="width:${hasVal ? val : 0}%; background:${barColor};"></div>
       </div>
+    </div>
+  `;
+}
+
+function renderUnitPriceDiffBanner(insight) {
+  if (!insight) {
+    return `
+      <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)]">
+        💡 填妥「總價（萬）」與「權狀坪數」後，將自動換算單價並對照區域同類型均價差異 %。
+      </div>
+    `;
+  }
+  const unitText = `${insight.unitPrice.toFixed(1)} 萬/坪`;
+  if (insight.refAvg === null || insight.diffPct === null) {
+    return `
+      <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--foreground)]">
+        💰 換算單價：<b>${unitText}</b>（尚無「${esc(insight.distLabel)}・${esc(insight.typeKey)}」參考均價可對照）
+      </div>
+    `;
+  }
+  const sign = insight.diffPct >= 0 ? '+' : '';
+  const absPct = Math.abs(insight.diffPct);
+  const toneCls = insight.diffPct <= -3
+    ? 'tint-success border-primary-soft text-[var(--primary)]'
+    : insight.diffPct <= 5
+      ? 'tint-primary border-primary-soft text-[var(--foreground)]'
+      : 'tint-warning border-warning-soft text-[var(--foreground)]';
+  const verdict = insight.diffPct < -1
+    ? `低於均價 ${sign}${insight.diffPct.toFixed(1)}%（具價格優勢）`
+    : insight.diffPct <= 5
+      ? `貼近均價 ${sign}${insight.diffPct.toFixed(1)}%（行情帶內）`
+      : `高於均價 ${sign}${insight.diffPct.toFixed(1)}%（${absPct >= 15 ? '明顯偏高，留意議價空間' : '略高於行情'}）`;
+  return `
+    <div class="p-3 rounded-xl border text-xs space-y-1 ${toneCls}">
+      <div class="flex flex-wrap items-center justify-between gap-1.5">
+        <span class="font-bold">💰 換算單價 vs. 區域同類均價</span>
+        <span class="font-extrabold tabular-nums">${sign}${insight.diffPct.toFixed(1)}%</span>
+      </div>
+      <div class="leading-relaxed">
+        物件換算 <b>${unitText}</b> vs. ${esc(insight.distLabel)}${esc(insight.typeKey)}均價 <b>${insight.refAvg.toFixed(1)} 萬/坪</b> → <b>${verdict}</b>
+      </div>
+    </div>
+  `;
+}
+
+function renderMarketBarCard(title, rows, labelKey) {
+  if (!Array.isArray(rows) || rows.length === 0) return '';
+  const sorted = [...rows].sort((a, b) => (Number(b.ratio) || 0) - (Number(a.ratio) || 0));
+  const maxRatio = Math.max(1, ...sorted.map((x) => Number(x.ratio) || 0));
+  return `
+    <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
+      <div class="text-xs font-bold text-[var(--foreground)]">${esc(title)}</div>
+      <div class="space-y-2">
+        ${sorted.map((item, idx) => {
+          const ratio = Number(item.ratio) || 0;
+          const barPct = Math.max(4, Math.round((ratio / maxRatio) * 100));
+          const barBg = idx === 0 ? 'var(--primary)' : idx === 1 ? 'var(--accent)' : '#9ec6a8';
+          const lbl = item[labelKey] || item.range || item.name || item.label || '—';
+          return `
+            <div class="space-y-1">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-semibold text-[var(--foreground)]"><span class="inline-block w-5 text-[var(--muted-foreground)] tabular-nums">#${idx + 1}</span>${esc(lbl)}</span>
+                <span class="font-bold tabular-nums text-[var(--foreground)]">${ratio.toFixed(1)}%</span>
+              </div>
+              <div class="w-full h-2 rounded-full bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
+                <div class="h-full rounded-full" style="width:${barPct}%; background:${barBg};"></div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function renderMarketExtMetrics(distData) {
+  if (!distData) return '';
+  const pills = [];
+  const median = toNullableNumber(distData.medianUnitPrice ?? distData.unitPriceMedian);
+  const uRange = distData.unitPriceRange || distData.priceRangePerPing;
+  if (median !== null || uRange) {
+    let rangeText = '';
+    if (typeof uRange === 'string' && uRange.trim()) rangeText = uRange.trim();
+    else if (uRange && typeof uRange === 'object' && (uRange.min != null || uRange.max != null)) {
+      rangeText = `${uRange.min ?? '—'}–${uRange.max ?? '—'} 萬/坪`;
+    }
+    pills.push({
+      label: '單價區間／中位數',
+      value: [rangeText, median !== null ? `中位數 ${median.toFixed(1)} 萬/坪` : ''].filter(Boolean).join(' · '),
+    });
+  }
+  const trendRaw = distData.trend ?? distData.priceTrend ?? distData.momChange ?? distData.yoyChange ?? distData.changeRate;
+  if (trendRaw !== undefined && trendRaw !== null && trendRaw !== '') {
+    let trendText = '';
+    if (typeof trendRaw === 'number') {
+      trendText = `${trendRaw >= 0 ? '▲ +' : '▼ '}${trendRaw.toFixed(1)}%`;
+    } else if (typeof trendRaw === 'string') {
+      trendText = trendRaw.trim();
+    } else if (typeof trendRaw === 'object') {
+      const parts = [];
+      if (trendRaw.mom != null) parts.push(`月變動 ${Number(trendRaw.mom) >= 0 ? '+' : ''}${Number(trendRaw.mom).toFixed(1)}%`);
+      if (trendRaw.yoy != null) parts.push(`年變動 ${Number(trendRaw.yoy) >= 0 ? '+' : ''}${Number(trendRaw.yoy).toFixed(1)}%`);
+      if (trendRaw.label) parts.push(String(trendRaw.label));
+      trendText = parts.join(' · ');
+    }
+    if (trendText) pills.push({ label: '前期漲跌趨勢', value: trendText });
+  }
+  if (!pills.length) return '';
+  return `
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      ${pills.map((p) => `
+        <div class="px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] flex items-center justify-between gap-2 text-xs">
+          <span class="text-[var(--muted-foreground)] font-semibold">${esc(p.label)}</span>
+          <span class="font-bold text-[var(--primary)] tabular-nums">${esc(p.value)}</span>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function renderMarketCalculatorBody(engineReady) {
+  const tab = marketSandbox.calcTab;
+
+  if (tab === 'prop') {
+    const opts = getCrmPropertyOptionsForMarket();
+    if (!opts.all.length) {
+      return `<div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)] text-center">目前 CRM 尚無在售庫存或進行中開發案件，可切換至「試算」手動輸入測試條件。</div>`;
+    }
+    const chosen = opts.all.find((x) => x.ref === marketSandbox.selectedPropRef) || opts.all[0];
+    marketSandbox.selectedPropRef = chosen.ref;
+    const h = chosen.house;
+    const dynAge = calcHouseAge(h.builtDate);
+    const target = {
+      district: h.district || '',
+      road: h.addressRaw || '',
+      price: chosen.price,
+      rooms: toNullableNumber(h.rooms),
+      size: toNullableNumber(h.pingTotal) > 0 ? Number(h.pingTotal) : null,
+      age: dynAge,
+      buildingType: h.buildingType || '',
+    };
+    const fitScore = engineReady ? calcMarketFitSafe(target) : null;
+    const priceInsight = calcUnitPriceDiffInsight(target.price, target.size, target.district, target.buildingType, marketSandbox.data);
+
+    return `
+      <div class="space-y-3">
+        <label class="text-xs space-y-1 block">
+          <span class="font-semibold text-[var(--foreground)]">挑選現有 CRM 物件（唯讀，不更動資料）</span>
+          <select id="sel-market-crm-prop" class="bg-[var(--background)]">
+            ${opts.listings.length ? `<optgroup label="📦 庫存房源（${opts.listings.length}）">${opts.listings.map((o) => `<option value="${esc(o.ref)}" ${o.ref === chosen.ref ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</optgroup>` : ''}
+            ${opts.devCases.length ? `<optgroup label="🔍 開發案件（${opts.devCases.length}）">${opts.devCases.map((o) => `<option value="${esc(o.ref)}" ${o.ref === chosen.ref ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</optgroup>` : ''}
+          </select>
+        </label>
+
+        <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs flex flex-wrap gap-x-3 gap-y-1 text-[var(--muted-foreground)]">
+          <span>來源：<b class="text-[var(--foreground)]">${esc(chosen.sourceLabel)}</b></span>
+          <span>區域：<b class="text-[var(--foreground)]">${esc(h.district || '未填')}</b></span>
+          <span>類型：<b class="text-[var(--foreground)]">${esc(h.buildingType || '未填')}</b></span>
+          <span>總價：<b class="text-[var(--foreground)]">${target.price !== null ? `${target.price} 萬` : '未填'}</b></span>
+          <span>權狀：<b class="text-[var(--foreground)]">${target.size !== null ? `${target.size} 坪` : '未填'}</b></span>
+          <span>格局：<b class="text-[var(--foreground)]">${target.rooms !== null ? `${target.rooms} 房` : '未填'}</b></span>
+          <span>樓層：<b class="text-[var(--foreground)]">${toNullableNumber(h.floor) !== null ? `${h.floor}F${toNullableNumber(h.floorTotal) !== null ? `/${h.floorTotal}F` : ''}` : '未填'}</b></span>
+          <span>屋齡：<b class="text-[var(--foreground)]">${dynAge !== null ? `約 ${dynAge} 年（${esc(h.builtDate)}）` : (h.builtDate ? esc(h.builtDate) : '未填')}</b></span>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 items-stretch">
+          ${renderMarketScoreTile('物件外部可賣度', `${h.district || ''}市場大盤熱度`, fitScore)}
+          <div class="flex flex-col justify-center">${renderUnitPriceDiffBanner(priceInsight)}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (tab === 'demand') {
+    const opts = getCrmDemandOptionsForMarket();
+    if (!opts.length) {
+      return `<div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)] text-center">目前 CRM 尚無買方需求單，可切換至「試算」手動輸入客需條件。</div>`;
+    }
+    const chosen = opts.find((x) => x.id === marketSandbox.selectedDemandId) || opts[0];
+    marketSandbox.selectedDemandId = chosen.id;
+    const d = chosen.demand;
+    const target = {
+      district: (d.prefDistricts || [])[0] || '',
+      districts: d.prefDistricts || [],
+      roadKeywords: d.roadKeywords || '',
+      budgetMax: toNullableNumber(d.budgetMax) > 0 ? Number(d.budgetMax) : null,
+      sizeMin: toNullableNumber(d.sizeMin),
+      sizeMax: toNullableNumber(d.sizeMax),
+      roomsMin: toNullableNumber(d.roomsMin),
+      roomsMax: toNullableNumber(d.roomsMax),
+      maxAge: toNullableNumber(d.maxAge),
+      buildingType: (d.prefTypes || [])[0] || '',
+    };
+    const fitScore = engineReady ? calcMarketFitSafe(target) : null;
+
+    return `
+      <div class="space-y-3">
+        <label class="text-xs space-y-1 block">
+          <span class="font-semibold text-[var(--foreground)]">挑選現有 CRM 買方需求（唯讀，不更動資料）</span>
+          <select id="sel-market-crm-demand" class="bg-[var(--background)]">
+            ${opts.map((o) => `<option value="${esc(o.id)}" ${o.id === chosen.id ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+          </select>
+        </label>
+
+        <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs flex flex-wrap gap-x-3 gap-y-1 text-[var(--muted-foreground)]">
+          <span>急迫性：<b class="text-[var(--foreground)]">${esc(d.urgency || '中')}</b></span>
+          <span>目標區：<b class="text-[var(--foreground)]">${esc((d.prefDistricts || []).join('、') || '不限')}</b></span>
+          <span>類型：<b class="text-[var(--foreground)]">${esc((d.prefTypes || []).join('、') || '不限')}</b></span>
+          <span>預算上限：<b class="text-[var(--foreground)]">${target.budgetMax !== null ? `${target.budgetMax} 萬` : '未填'}</b></span>
+          ${target.sizeMin !== null || target.sizeMax !== null ? `<span>坪數：<b class="text-[var(--foreground)]">${target.sizeMin ?? '不限'}–${target.sizeMax ?? '不限'} 坪</b></span>` : ''}
+          ${target.roomsMin !== null || target.roomsMax !== null ? `<span>房數：<b class="text-[var(--foreground)]">${target.roomsMin ?? '不限'}–${target.roomsMax ?? '不限'} 房</b></span>` : ''}
+          ${target.maxAge !== null ? `<span>屋齡上限：<b class="text-[var(--foreground)]">≤ ${target.maxAge} 年</b></span>` : ''}
+          ${d.roadKeywords ? `<span>路段：<b class="text-[var(--foreground)]">${esc(d.roadKeywords)}</b></span>` : ''}
+        </div>
+
+        ${renderMarketScoreTile('客需市場接受度', `${target.district || '目標區'}成交熱度對照`, fitScore)}
+      </div>
+    `;
+  }
+
+  // tab === 'sandbox' ([ 試算 ]) — 一次只顯示「自由設計物件條件」或「自由設計客需條件」其中一組
+  const isPropSub = marketSandbox.sandboxSub !== 'demand';
+  const p = marketSandbox.prop;
+  const d = marketSandbox.demand;
+  const pTarget = buildSandboxPropTarget();
+  const dTarget = buildSandboxDemandTarget();
+  const scoreVal = engineReady ? calcMarketFitSafe(isPropSub ? pTarget : dTarget) : null;
+  const priceInsight = isPropSub ? calcUnitPriceDiffInsight(pTarget.price, pTarget.size, pTarget.district, pTarget.buildingType, marketSandbox.data) : null;
+
+  return `
+    <div class="space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="inline-flex bg-[var(--background)] border border-[var(--border)] rounded-xl p-0.5 text-xs">
+          <button type="button" data-act="market-sandbox-sub" data-sub="prop" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${isPropSub ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">自由設計物件條件</button>
+          <button type="button" data-act="market-sandbox-sub" data-sub="demand" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${!isPropSub ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">自由設計客需條件</button>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button type="button" id="btn-market-reset" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] whitespace-nowrap">↺ 還原中山區示範</button>
+          <button type="button" id="btn-market-calc" class="px-3.5 py-1.5 rounded-lg text-xs font-bold btn-primary whitespace-nowrap">🧮 試算分數</button>
+        </div>
+      </div>
+
+      <div id="market-sandbox-result" class="space-y-2.5">
+        ${isPropSub ? `
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 items-stretch">
+            ${renderMarketScoreTile('物件外部可賣度', '自由物件對照市場熱度', scoreVal)}
+            <div class="flex flex-col justify-center">${renderUnitPriceDiffBanner(priceInsight)}</div>
+          </div>
+        ` : renderMarketScoreTile('客需市場接受度', '自由客需對照市場熱度', scoreVal)}
+      </div>
+
+      ${isPropSub ? `
+        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
+          <div class="text-xs font-bold text-[var(--primary)]">🏠 自由設計物件條件（留空欄位不參與計算）</div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">行政區</span>
+              <input data-ms-prop="district" type="text" value="${esc(p.district)}" placeholder="例：中山區" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block col-span-1 sm:col-span-2">
+              <span class="text-[var(--muted-foreground)]">路段</span>
+              <input data-ms-prop="road" type="text" value="${esc(p.road)}" placeholder="例：南京東路二段" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">總價（萬）</span>
+              <input data-ms-prop="price" type="number" step="10" value="${esc(p.price)}" placeholder="留空略過" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">房數</span>
+              <input data-ms-prop="rooms" type="number" step="1" min="0" value="${esc(p.rooms)}" placeholder="留空略過" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">權狀坪數</span>
+              <input data-ms-prop="size" type="number" step="0.1" value="${esc(p.size)}" placeholder="留空略過" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">屋齡（年）</span>
+              <input data-ms-prop="age" type="number" step="1" min="0" value="${esc(p.age)}" placeholder="留空略過" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block col-span-1 sm:col-span-2">
+              <span class="text-[var(--muted-foreground)]">建物類型</span>
+              <select data-ms-prop="buildingType" class="bg-[var(--card)]">
+                ${MARKET_BUILDING_TYPES.map((t) => `<option value="${esc(t)}" ${p.buildingType === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+              </select>
+            </label>
+          </div>
+        </div>
+      ` : `
+        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
+          <div class="text-xs font-bold text-[var(--primary)]">👤 自由設計客需條件（留空欄位不參與計算）</div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">行政區</span>
+              <input data-ms-demand="district" type="text" value="${esc(d.district)}" placeholder="例：中山區" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block col-span-1 sm:col-span-2">
+              <span class="text-[var(--muted-foreground)]">路段關鍵字</span>
+              <input data-ms-demand="roadKeywords" type="text" value="${esc(d.roadKeywords)}" placeholder="逗號或空白分隔" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">預算下限（萬）</span>
+              <input data-ms-demand="budgetMin" type="number" step="10" value="${esc(d.budgetMin)}" placeholder="留空略過" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">預算上限（萬）</span>
+              <input data-ms-demand="budgetMax" type="number" step="10" value="${esc(d.budgetMax)}" placeholder="留空略過" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">最大屋齡（年）</span>
+              <input data-ms-demand="maxAge" type="number" step="1" min="0" value="${esc(d.maxAge)}" placeholder="留空略過" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">房數（最少）</span>
+              <input data-ms-demand="roomsMin" type="number" step="1" min="0" value="${esc(d.roomsMin)}" placeholder="留空略過" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">房數（最多）</span>
+              <input data-ms-demand="roomsMax" type="number" step="1" min="0" value="${esc(d.roomsMax)}" placeholder="留空略過" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">建物類型</span>
+              <select data-ms-demand="buildingType" class="bg-[var(--card)]">
+                ${MARKET_BUILDING_TYPES.map((t) => `<option value="${esc(t)}" ${d.buildingType === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+              </select>
+            </label>
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">坪數（最小）</span>
+              <input data-ms-demand="sizeMin" type="number" step="0.5" value="${esc(d.sizeMin)}" placeholder="留空略過" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-1 block">
+              <span class="text-[var(--muted-foreground)]">坪數（最大）</span>
+              <input data-ms-demand="sizeMax" type="number" step="0.5" value="${esc(d.sizeMax)}" placeholder="留空略過" class="bg-[var(--card)]" />
+            </label>
+          </div>
+        </div>
+      `}
     </div>
   `;
 }
@@ -781,9 +1215,6 @@ function renderMarketPanel() {
     setTimeout(() => loadMarketSummary(false), 0);
   }
   const engineReady = Boolean(typeof window !== 'undefined' && window.CCLinMarketEngine);
-  if (engineReady && !marketSandbox.scores) {
-    computeMarketSandboxScores();
-  }
 
   const data = marketSandbox.data;
   const distMap = (data && data.districts) || {};
@@ -792,33 +1223,27 @@ function renderMarketPanel() {
     ? marketSandbox.selectedDistrict
     : (distKeys[0] || '中山區');
   const distData = distMap[curDistKey] || null;
-
   const avgUnitPrice = (distData && distData.avgUnitPrice) || {};
-  const popularTypes = Array.isArray(distData?.popularTypes)
-    ? [...distData.popularTypes].sort((a, b) => (Number(b.ratio) || 0) - (Number(a.ratio) || 0))
-    : [];
-  const popularSizeRanges = Array.isArray(distData?.popularSizeRanges)
-    ? [...distData.popularSizeRanges].sort((a, b) => (Number(b.ratio) || 0) - (Number(a.ratio) || 0))
-    : [];
-  const maxTypeRatio = Math.max(1, ...popularTypes.map((x) => Number(x.ratio) || 0));
-  const maxSizeRatio = Math.max(1, ...popularSizeRanges.map((x) => Number(x.ratio) || 0));
 
-  const p = marketSandbox.prop;
-  const d = marketSandbox.demand;
-  const sc = marketSandbox.scores;
+  const barCards = [
+    renderMarketBarCard('🏢 熱銷建物類型占比排行', distData?.popularTypes, 'name'),
+    renderMarketBarCard('📐 熱銷坪數帶占比排行', distData?.popularSizeRanges, 'range'),
+    renderMarketBarCard('💵 熱銷總價帶占比排行', distData?.popularPriceRanges, 'range'),
+    renderMarketBarCard('🛏 熱銷房數占比排行', distData?.popularRoomCounts || distData?.popularRooms, 'range'),
+  ].filter(Boolean);
 
   return `
     <div class="space-y-4">
       <div class="list-sticky-head -mx-3 px-3 sm:-mx-5 sm:px-5 -mt-1.5 pt-1.5 pb-2 space-y-2 border-b border-[var(--card-border)]">
         ${renderDevSubBar('market')}
         <div class="text-[11px] text-[var(--muted-foreground)] bg-[var(--card)] border border-[var(--border)] rounded-xl px-3 py-1.5 flex items-center justify-between gap-2">
-          <span>🧪 獨立沙盒試跑（Beta）：僅供市調行情查閱與算分測試，不連動既有庫存、開發與配對資料。</span>
+          <span>🧪 唯讀市調沙盒：專注對照市場大盤行情與接受度，不會寫回或影響任何 CRM 資料。</span>
           <span class="shrink-0 font-semibold ${engineReady ? 'text-[var(--primary)]' : 'text-[var(--error)]'}">${engineReady ? '引擎就緒 ✓' : '引擎未載入'}</span>
         </div>
       </div>
 
       <!-- (A) 市場行情看板 -->
-      <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-4 shadow-[0_8px_24px_rgba(0,0,0,0.04)]">
+      <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3.5 shadow-[0_8px_24px_rgba(0,0,0,0.04)]">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2 min-w-0">
             <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary shrink-0">A. 市場行情看板</span>
@@ -826,9 +1251,9 @@ function renderMarketPanel() {
               ${distData ? `${esc(distData.city || '台北市')}${esc(distData.district || curDistKey)}` : '台北市中山區'}
             </h2>
           </div>
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
             ${distKeys.length > 0 ? `
-              <select id="sel-market-district" class="!w-auto !py-1.5 !px-3 text-xs font-semibold bg-[var(--background)]">
+              <select id="sel-market-district" class="!w-auto !py-1 !px-2.5 text-xs font-semibold bg-[var(--background)]">
                 ${distKeys.map((k) => {
                   const item = distMap[k];
                   const label = `${item?.city || ''}${item?.district || k}`;
@@ -837,8 +1262,8 @@ function renderMarketPanel() {
               </select>
             ` : ''}
             ${distData ? `
-              <span class="px-2.5 py-1 rounded-full text-xs font-semibold tint-primary tabular-nums">樣本數 ${Number(distData.sampleCount || 0).toLocaleString()} 筆</span>
-              <span class="px-2.5 py-1 rounded-full text-xs font-semibold tint-muted tabular-nums">更新 ${esc(data.updatedAt || '—')}</span>
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold tint-primary tabular-nums">樣本 ${Number(distData.sampleCount || 0).toLocaleString()} 筆</span>
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold tint-muted tabular-nums">更新 ${esc(data.updatedAt || '—')}</span>
             ` : ''}
           </div>
         </div>
@@ -853,69 +1278,29 @@ function renderMarketPanel() {
             <button type="button" data-act="market-reload" class="px-3 py-1 rounded-lg font-bold bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] hover:border-[var(--primary)]">重試載入</button>
           </div>
         ` : distData ? `
-          <!-- 各建物類型參考單價 -->
-          <div class="space-y-2">
+          <!-- 各建物類型參考單價（手機 2x2 緊湊網格 + 底部「其他」橫跨兩欄） -->
+          <div class="space-y-1.5">
             <div class="text-xs font-bold text-[var(--foreground)]">💰 各建物類型參考單價（萬／坪）</div>
-            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2">
               ${MARKET_BUILDING_TYPES.map((t, idx) => {
                 const priceVal = avgUnitPrice[t];
                 const hasPrice = priceVal !== undefined && priceVal !== null && priceVal !== '';
+                const isOther = idx === 4;
                 return `
-                  <div class="p-3 rounded-xl border ${idx === 0 ? 'border-primary-soft tint-success' : 'border-[var(--border)] bg-[var(--background)]'} space-y-0.5">
+                  <div class="${isOther ? 'col-span-2 sm:col-span-1 flex items-center justify-between sm:block py-2 px-3' : 'p-2.5 sm:p-3'} rounded-xl border ${idx === 0 ? 'border-primary-soft tint-success' : 'border-[var(--border)] bg-[var(--background)]'}">
                     <div class="text-xs font-semibold text-[var(--muted-foreground)]">${esc(t)}</div>
-                    <div class="text-lg font-extrabold tabular-nums ${idx === 0 ? 'text-[var(--primary)]' : 'text-[var(--foreground)]'}">${hasPrice ? `${Number(priceVal).toFixed(1)}` : '—'} <span class="text-[11px] font-medium text-[var(--muted-foreground)]">萬/坪</span></div>
+                    <div class="text-base sm:text-lg font-extrabold tabular-nums ${idx === 0 ? 'text-[var(--primary)]' : 'text-[var(--foreground)]'}">${hasPrice ? `${Number(priceVal).toFixed(1)}` : '—'} <span class="text-[11px] font-medium text-[var(--muted-foreground)]">萬/坪</span></div>
                   </div>
                 `;
               }).join('')}
             </div>
           </div>
 
-          <!-- 熱銷建物類型 & 熱銷坪數帶排行 -->
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
-              <div class="text-xs font-bold text-[var(--foreground)]">🏢 熱銷建物類型占比排行</div>
-              <div class="space-y-2">
-                ${popularTypes.map((item, idx) => {
-                  const ratio = Number(item.ratio) || 0;
-                  const barPct = Math.max(4, Math.round((ratio / maxTypeRatio) * 100));
-                  const barBg = idx === 0 ? 'var(--primary)' : idx === 1 ? 'var(--accent)' : '#9ec6a8';
-                  return `
-                    <div class="space-y-1">
-                      <div class="flex items-center justify-between text-xs">
-                        <span class="font-semibold text-[var(--foreground)]"><span class="inline-block w-5 text-[var(--muted-foreground)] tabular-nums">#${idx + 1}</span>${esc(item.name)}</span>
-                        <span class="font-bold tabular-nums text-[var(--foreground)]">${ratio.toFixed(1)}%</span>
-                      </div>
-                      <div class="w-full h-2 rounded-full bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
-                        <div class="h-full rounded-full" style="width:${barPct}%; background:${barBg};"></div>
-                      </div>
-                    </div>
-                  `;
-                }).join('')}
-              </div>
-            </div>
+          <!-- 預留擴充指標（單價區間／中位數、前期漲跌趨勢 — 有數據自動顯示，無數據隱藏） -->
+          ${renderMarketExtMetrics(distData)}
 
-            <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
-              <div class="text-xs font-bold text-[var(--foreground)]">📐 熱銷坪數帶占比排行</div>
-              <div class="space-y-2">
-                ${popularSizeRanges.map((item, idx) => {
-                  const ratio = Number(item.ratio) || 0;
-                  const barPct = Math.max(4, Math.round((ratio / maxSizeRatio) * 100));
-                  const barBg = idx === 0 ? 'var(--primary)' : idx === 1 ? 'var(--accent)' : '#9ec6a8';
-                  return `
-                    <div class="space-y-1">
-                      <div class="flex items-center justify-between text-xs">
-                        <span class="font-semibold text-[var(--foreground)]"><span class="inline-block w-5 text-[var(--muted-foreground)] tabular-nums">#${idx + 1}</span>${esc(item.range)}</span>
-                        <span class="font-bold tabular-nums text-[var(--foreground)]">${ratio.toFixed(1)}%</span>
-                      </div>
-                      <div class="w-full h-2 rounded-full bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
-                        <div class="h-full rounded-full" style="width:${barPct}%; background:${barBg};"></div>
-                      </div>
-                    </div>
-                  `;
-                }).join('')}
-              </div>
-            </div>
-          </div>
+          <!-- 排行區塊（熱銷類型／坪數帶／總價帶／房數帶 — 依數據自動呈現） -->
+          ${barCards.length ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${barCards.join('')}</div>` : ''}
 
           ${data?.note ? `<div class="text-[11px] text-[var(--muted-foreground)] leading-relaxed">※ ${esc(data.note)}</div>` : ''}
         ` : `
@@ -923,16 +1308,17 @@ function renderMarketPanel() {
         `}
       </section>
 
-      <!-- (B) 獨立算分試算器 -->
-      <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-4 shadow-[0_8px_24px_rgba(0,0,0,0.04)]">
+      <!-- (B) 計算機（三段式：物件 | 客需 | 試算；專心對照市場大盤） -->
+      <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3.5 shadow-[0_8px_24px_rgba(0,0,0,0.04)]">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
-            <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">B. 獨立算分試算器</span>
-            <span class="text-xs text-[var(--muted-foreground)]">呼叫 CCLinMarketEngine 即時試算</span>
+            <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">B. 計算機</span>
+            <span class="text-xs text-[var(--muted-foreground)]">市場大盤對照（唯讀）</span>
           </div>
-          <div class="flex items-center gap-1.5">
-            <button type="button" id="btn-market-reset" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] whitespace-nowrap">↺ 還原中山區示範</button>
-            <button type="button" id="btn-market-calc" class="px-3.5 py-1.5 rounded-lg text-xs font-bold btn-primary whitespace-nowrap">🧮 試算分數</button>
+          <div class="inline-flex bg-[var(--background)] border border-[var(--border)] rounded-xl p-0.5 text-xs">
+            <button type="button" data-act="market-calc-tab" data-tab="prop" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${marketSandbox.calcTab === 'prop' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">物件</button>
+            <button type="button" data-act="market-calc-tab" data-tab="demand" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${marketSandbox.calcTab === 'demand' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">客需</button>
+            <button type="button" data-act="market-calc-tab" data-tab="sandbox" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${marketSandbox.calcTab === 'sandbox' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">試算</button>
           </div>
         </div>
 
@@ -942,101 +1328,7 @@ function renderMarketPanel() {
           </div>
         ` : ''}
 
-        <!-- 三項分數結果（0-100%） -->
-        <div id="market-score-results" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          ${renderMarketScoreTile('內部配對分數', '物件 × 客需', sc?.internal)}
-          ${renderMarketScoreTile('物件外部可賣度', '物件對照市場熱度', sc?.propMarketFit)}
-          ${renderMarketScoreTile('客需市場接受度', '客需對照市場熱度', sc?.demandMarketFit)}
-        </div>
-
-        <!-- 測試物件 / 測試客需 表單 -->
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          <!-- 測試物件 -->
-          <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
-            <div class="text-xs font-bold text-[var(--primary)]">🏠 測試物件</div>
-            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">行政區</span>
-                <input data-ms-prop="district" type="text" value="${esc(p.district)}" placeholder="例：中山區" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block col-span-1 sm:col-span-2">
-                <span class="text-[var(--muted-foreground)]">路段</span>
-                <input data-ms-prop="road" type="text" value="${esc(p.road)}" placeholder="例：南京東路二段" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">總價（萬）</span>
-                <input data-ms-prop="price" type="number" step="10" value="${esc(p.price)}" placeholder="2680" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">房數</span>
-                <input data-ms-prop="rooms" type="number" step="1" min="0" value="${esc(p.rooms)}" placeholder="2" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">坪數</span>
-                <input data-ms-prop="size" type="number" step="0.1" value="${esc(p.size)}" placeholder="27" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">屋齡（年）</span>
-                <input data-ms-prop="age" type="number" step="1" min="0" value="${esc(p.age)}" placeholder="22" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block col-span-1 sm:col-span-2">
-                <span class="text-[var(--muted-foreground)]">建物類型</span>
-                <select data-ms-prop="buildingType" class="bg-[var(--card)]">
-                  ${MARKET_BUILDING_TYPES.map((t) => `<option value="${esc(t)}" ${p.buildingType === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
-                </select>
-              </label>
-            </div>
-          </div>
-
-          <!-- 測試客需 -->
-          <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
-            <div class="text-xs font-bold text-[var(--primary)]">👤 測試客需</div>
-            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">行政區</span>
-                <input data-ms-demand="district" type="text" value="${esc(d.district)}" placeholder="例：中山區" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block col-span-1 sm:col-span-2">
-                <span class="text-[var(--muted-foreground)]">路段關鍵字</span>
-                <input data-ms-demand="roadKeywords" type="text" value="${esc(d.roadKeywords)}" placeholder="逗號或空白分隔" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">預算下限（萬）</span>
-                <input data-ms-demand="budgetMin" type="number" step="10" value="${esc(d.budgetMin)}" placeholder="1800" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">預算上限（萬）</span>
-                <input data-ms-demand="budgetMax" type="number" step="10" value="${esc(d.budgetMax)}" placeholder="2600" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">最大屋齡（年）</span>
-                <input data-ms-demand="maxAge" type="number" step="1" min="0" value="${esc(d.maxAge)}" placeholder="25" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">房數（最少）</span>
-                <input data-ms-demand="roomsMin" type="number" step="1" min="0" value="${esc(d.roomsMin)}" placeholder="2" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">房數（最多）</span>
-                <input data-ms-demand="roomsMax" type="number" step="1" min="0" value="${esc(d.roomsMax)}" placeholder="3" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">建物類型</span>
-                <select data-ms-demand="buildingType" class="bg-[var(--card)]">
-                  ${MARKET_BUILDING_TYPES.map((t) => `<option value="${esc(t)}" ${d.buildingType === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
-                </select>
-              </label>
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">坪數（最小）</span>
-                <input data-ms-demand="sizeMin" type="number" step="0.5" value="${esc(d.sizeMin)}" placeholder="20" class="bg-[var(--card)]" />
-              </label>
-              <label class="space-y-1 block">
-                <span class="text-[var(--muted-foreground)]">坪數（最大）</span>
-                <input data-ms-demand="sizeMax" type="number" step="0.5" value="${esc(d.sizeMax)}" placeholder="32" class="bg-[var(--card)]" />
-              </label>
-            </div>
-          </div>
-        </div>
+        ${renderMarketCalculatorBody(engineReady)}
       </section>
     </div>
   `;
@@ -1258,6 +1550,30 @@ function renderDevCasePanel() {
                     <input data-bind="houses:${selH.id}:pingTotal" type="number" step="any" value="${selH.pingTotal || 0}" />
                   </label>
                   <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                    <span>房數（選填）</span>
+                    <input data-bind="houses:${selH.id}:rooms" type="number" step="1" min="0" value="${selH.rooms ?? ''}" placeholder="例：3" />
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                    <span>所在樓層</span>
+                    <input data-bind="houses:${selH.id}:floor" type="number" step="1" value="${selH.floor ?? ''}" placeholder="例：5" />
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                    <span>總樓層</span>
+                    <input data-bind="houses:${selH.id}:floorTotal" type="number" step="1" min="1" value="${selH.floorTotal ?? ''}" placeholder="例：12" />
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
+                    <span>有無電梯</span>
+                    <select data-bind="houses:${selH.id}:hasElevator">
+                      <option value="" ${!selH.hasElevator ? 'selected' : ''}>未填</option>
+                      <option value="有" ${selH.hasElevator === '有' ? 'selected' : ''}>有電梯</option>
+                      <option value="無" ${selH.hasElevator === '無' ? 'selected' : ''}>無電梯</option>
+                    </select>
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-2">
+                    <span>建築完成日${calcHouseAge(selH.builtDate) !== null ? `（屋齡約 ${calcHouseAge(selH.builtDate)} 年）` : ''}</span>
+                    <input data-bind="houses:${selH.id}:builtDate" type="text" value="${esc(selH.builtDate || '')}" placeholder="例：民國85年 或 1996-05" />
+                  </label>
+                  <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-1">
                     <span>使用分區</span>
                     <input data-bind="houses:${selH.id}:zoning" type="text" value="${esc(selH.zoning || '')}" />
                   </label>
@@ -1553,7 +1869,18 @@ function renderHousePanel() {
               </label>
               <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>主建實坪</span><input data-bind="houses:${sel.id}:pingMain" type="number" step="any" value="${sel.pingMain || 0}" /></label>
               <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>權狀總坪</span><input data-bind="houses:${sel.id}:pingTotal" type="number" step="any" value="${sel.pingTotal || 0}" /></label>
-              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-3"><span>使用分區</span><input data-bind="houses:${sel.id}:zoning" type="text" value="${esc(sel.zoning)}" /></label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>房數</span><input data-bind="houses:${sel.id}:rooms" type="number" step="1" min="0" value="${sel.rooms ?? ''}" placeholder="例：3" /></label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>所在樓層</span><input data-bind="houses:${sel.id}:floor" type="number" step="1" value="${sel.floor ?? ''}" placeholder="例：5" /></label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>總樓層</span><input data-bind="houses:${sel.id}:floorTotal" type="number" step="1" min="1" value="${sel.floorTotal ?? ''}" placeholder="例：12" /></label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>有無電梯</span>
+                <select data-bind="houses:${sel.id}:hasElevator">
+                  <option value="" ${!sel.hasElevator ? 'selected' : ''}>未填</option>
+                  <option value="有" ${sel.hasElevator === '有' ? 'selected' : ''}>有電梯</option>
+                  <option value="無" ${sel.hasElevator === '無' ? 'selected' : ''}>無電梯</option>
+                </select>
+              </label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-2"><span>建築完成日${calcHouseAge(sel.builtDate) !== null ? `（屋齡約 ${calcHouseAge(sel.builtDate)} 年）` : ''}</span><input data-bind="houses:${sel.id}:builtDate" type="text" value="${esc(sel.builtDate || '')}" placeholder="例：民國85年 或 1996-05" /></label>
+              <label class="text-xs text-[var(--muted-foreground)] space-y-1 block col-span-2 sm:col-span-1"><span>使用分區</span><input data-bind="houses:${sel.id}:zoning" type="text" value="${esc(sel.zoning)}" /></label>
             </div>
 
             <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
@@ -2703,6 +3030,17 @@ function openHouseMasterModal(houseId, opts = {}) {
         <label class="text-xs space-y-1 block"><span>使用分區</span><input id="eh-zoning" type="text" value="${esc(h.zoning || '')}" /></label>
         <label class="text-xs space-y-1 block"><span>主建實坪</span><input id="eh-pmain" type="number" step="any" value="${h.pingMain || 0}" /></label>
         <label class="text-xs space-y-1 block"><span>權狀總坪</span><input id="eh-ptotal" type="number" step="any" value="${h.pingTotal || 0}" /></label>
+        <label class="text-xs space-y-1 block"><span>房數（選填）</span><input id="eh-rooms" type="number" step="1" min="0" value="${h.rooms ?? ''}" placeholder="例：3" /></label>
+        <label class="text-xs space-y-1 block"><span>所在樓層</span><input id="eh-floor" type="number" step="1" value="${h.floor ?? ''}" placeholder="例：5" /></label>
+        <label class="text-xs space-y-1 block"><span>總樓層</span><input id="eh-ftotal" type="number" step="1" min="1" value="${h.floorTotal ?? ''}" placeholder="例：12" /></label>
+        <label class="text-xs space-y-1 block"><span>有無電梯</span>
+          <select id="eh-elev">
+            <option value="" ${!h.hasElevator ? 'selected' : ''}>未填</option>
+            <option value="有" ${h.hasElevator === '有' ? 'selected' : ''}>有電梯</option>
+            <option value="無" ${h.hasElevator === '無' ? 'selected' : ''}>無電梯</option>
+          </select>
+        </label>
+        <label class="text-xs space-y-1 block col-span-2 sm:col-span-3"><span>建築完成日${calcHouseAge(h.builtDate) !== null ? `（屋齡約 ${calcHouseAge(h.builtDate)} 年）` : ''}</span><input id="eh-built" type="text" value="${esc(h.builtDate || '')}" placeholder="例：民國85年 或 1996-05" /></label>
       </div>
       <label class="text-xs space-y-1 block"><span>取得方式、持有年限與稅期備註</span><textarea id="eh-acq" rows="2">${esc(h.acquiredNote || '')}</textarea></label>
       <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs space-y-1.5">
@@ -2771,6 +3109,11 @@ function openHouseMasterModal(houseId, opts = {}) {
     h.zoning = document.getElementById('eh-zoning').value.trim();
     h.pingMain = Number(document.getElementById('eh-pmain').value) || 0;
     h.pingTotal = Number(document.getElementById('eh-ptotal').value) || 0;
+    h.rooms = toNullableNumber(document.getElementById('eh-rooms').value);
+    h.floor = toNullableNumber(document.getElementById('eh-floor').value);
+    h.floorTotal = toNullableNumber(document.getElementById('eh-ftotal').value);
+    h.hasElevator = document.getElementById('eh-elev').value;
+    h.builtDate = document.getElementById('eh-built').value.trim();
     h.acquiredNote = document.getElementById('eh-acq').value.trim();
     h.updatedAt = nowIso();
     persist(`已更新房屋主檔「${getHouseDisplayTitle(h)}」`);
@@ -3540,16 +3883,21 @@ function openNewDemandModal(preselectContactId = '') {
         <span class="text-xs font-semibold text-[var(--foreground)] block">買方聯絡人（必填）</span>
         <div id="ndm-buyer-picker"></div>
       </div>
-      <div class="grid grid-cols-2 gap-2">
+      <!-- 第一層：核心需求 -->
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        <label class="text-xs space-y-0.5 block">
+          <span>急迫性</span>
+          <select id="ndm-urgency">${DEMAND_URGENCIES.map((u) => `<option value="${esc(u)}" ${u === '中' ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select>
+        </label>
         <label class="text-xs space-y-0.5 block">
           <span>預算上限（萬）</span>
           <input id="ndm-budget" type="number" step="any" value="2800" />
         </label>
-        <label class="text-xs space-y-0.5 block">
+        <label class="text-xs space-y-0.5 block col-span-2 sm:col-span-1">
           <span>車位需求</span>
           <select id="ndm-parking">${PARKING_PREFS.map((p) => `<option value="${esc(p)}" ${p === '不限' ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
         </label>
-        <label class="text-xs space-y-0.5 block col-span-2">
+        <label class="text-xs space-y-0.5 block col-span-2 sm:col-span-3">
           <span>目標行政區</span>
           <input id="ndm-districts" type="text" value="中山區" placeholder="空白或逗號分隔，例：中山區 松山區" />
         </label>
@@ -3569,6 +3917,55 @@ function openNewDemandModal(preselectContactId = '') {
         <span>必備條件／需求備註（選填）</span>
         <input id="ndm-must" type="text" placeholder="例：近捷運、需電梯、三房兩衛" />
       </label>
+
+      <!-- 第二層：進階配對條件（折疊選填） -->
+      <details class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-2.5 text-xs">
+        <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">⚙ 進階配對條件（選填：路段、屋齡、房數、權狀坪、排除樓層、自備款）</summary>
+        <div class="mt-2.5 space-y-2.5">
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <label class="space-y-0.5 block col-span-2 sm:col-span-3">
+              <span class="text-[var(--muted-foreground)]">路段／捷運／學區關鍵字</span>
+              <input id="ndm-road-kw" type="text" placeholder="空白或逗號分隔，例：南京東路 松江南京 敦化國小" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-0.5 block">
+              <span class="text-[var(--muted-foreground)]">屋齡上限（年）</span>
+              <input id="ndm-max-age" type="number" step="1" min="0" placeholder="留空不限" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-0.5 block">
+              <span class="text-[var(--muted-foreground)]">最少房數</span>
+              <input id="ndm-rooms-min" type="number" step="1" min="0" placeholder="不限" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-0.5 block">
+              <span class="text-[var(--muted-foreground)]">最多房數</span>
+              <input id="ndm-rooms-max" type="number" step="1" min="0" placeholder="不限" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-0.5 block">
+              <span class="text-[var(--muted-foreground)]">權狀坪數（最小）</span>
+              <input id="ndm-size-min" type="number" step="0.5" min="0" placeholder="不限" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-0.5 block">
+              <span class="text-[var(--muted-foreground)]">權狀坪數（最大）</span>
+              <input id="ndm-size-max" type="number" step="0.5" min="0" placeholder="不限" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-0.5 block">
+              <span class="text-[var(--muted-foreground)]">自備款（萬）</span>
+              <input id="ndm-down-pay" type="number" step="10" min="0" placeholder="選填" class="bg-[var(--card)]" />
+            </label>
+          </div>
+          <div class="space-y-1">
+            <span class="text-[var(--muted-foreground)] font-semibold block">排除樓層／條件（可複選）</span>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              ${FLOOR_AVOID_OPTIONS.map((opt) => `
+                <label class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] cursor-pointer select-none">
+                  <input type="checkbox" name="ndm-floor-avoid" value="${esc(opt)}" class="accent-[var(--primary)] shrink-0" />
+                  <span class="truncate">${esc(opt)}</span>
+                </label>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      </details>
+
       <label class="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs cursor-pointer select-none">
         <input id="ndm-external" type="checkbox" class="accent-[var(--primary)] shrink-0" />
         <span class="font-medium text-[var(--foreground)]">非本人自客（同業／中人介紹客需）</span>
@@ -3596,14 +3993,17 @@ function openNewDemandModal(preselectContactId = '') {
       .map((x) => x.trim())
       .filter(Boolean);
     const prefTypes = [...document.querySelectorAll('input[name="ndm-type"]:checked')].map((el) => el.value);
+    const floorAvoid = [...document.querySelectorAll('input[name="ndm-floor-avoid"]:checked')].map((el) => el.value);
     const budgetMax = Number(document.getElementById('ndm-budget').value) || 0;
     const isExternalBuyer = Boolean(document.getElementById('ndm-external')?.checked);
+    const urgency = document.getElementById('ndm-urgency')?.value || '中';
     const id = genId('D');
     db.buyerDemands.unshift({
       id,
       buyerContactId: buyerId,
       isExternalBuyer,
       source: isExternalBuyer ? '配案' : '個人',
+      urgency,
       partnerContactId: '',
       prefDistricts: dists.length ? dists : ['中山區'],
       prefTypes: prefTypes.length ? prefTypes : ['電梯大樓'],
@@ -3615,7 +4015,15 @@ function openNewDemandModal(preselectContactId = '') {
       purpose: '首購',
       mustHave: document.getElementById('ndm-must').value.trim(),
       dealBreaker: '',
-      status: '正常看屋',
+      roadKeywords: document.getElementById('ndm-road-kw').value.trim(),
+      maxAge: toNullableNumber(document.getElementById('ndm-max-age').value),
+      roomsMin: toNullableNumber(document.getElementById('ndm-rooms-min').value),
+      roomsMax: toNullableNumber(document.getElementById('ndm-rooms-max').value),
+      sizeMin: toNullableNumber(document.getElementById('ndm-size-min').value),
+      sizeMax: toNullableNumber(document.getElementById('ndm-size-max').value),
+      floorAvoid,
+      downPayment: toNullableNumber(document.getElementById('ndm-down-pay').value),
+      status: urgency === '高' ? '急尋積極' : '正常看屋',
       closedListingId: '',
       closedReason: '',
       createdAt: nowIso(),
@@ -3639,7 +4047,18 @@ function openEditDemandModal(demandId) {
   if (!d) return;
   const buyer = getContact(d.buyerContactId);
   const curTypes = new Set(Array.isArray(d.prefTypes) ? d.prefTypes : []);
+  const curAvoid = new Set(Array.isArray(d.floorAvoid) ? d.floorAvoid : []);
   const isExt = isExternalBuyerDemand(d);
+  const hasAdv = Boolean(
+    d.roadKeywords
+    || toNullableNumber(d.maxAge) !== null
+    || toNullableNumber(d.roomsMin) !== null
+    || toNullableNumber(d.roomsMax) !== null
+    || toNullableNumber(d.sizeMin) !== null
+    || toNullableNumber(d.sizeMax) !== null
+    || toNullableNumber(d.downPayment) !== null
+    || curAvoid.size > 0
+  );
   openModal(`
     <form id="f-edit-demand" class="space-y-2.5">
       <div class="flex items-center justify-between gap-2">
@@ -3653,15 +4072,17 @@ function openEditDemandModal(demandId) {
         <button type="button" id="edm-quick-log" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary">＋ 記互動</button>
         <button type="button" id="edm-del" class="px-2.5 py-1 text-xs font-semibold btn-danger-outline ml-auto">刪除需求</button>
       </div>
+      <!-- 第一層：核心需求 -->
       <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
         <label class="text-xs space-y-0.5 block"><span>需求狀態</span><select id="edm-status">${DEMAND_STATUSES.map((s) => `<option value="${esc(s)}" ${d.status === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+        <label class="text-xs space-y-0.5 block"><span>急迫性</span><select id="edm-urgency">${DEMAND_URGENCIES.map((u) => `<option value="${esc(u)}" ${(d.urgency || '中') === u ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></label>
         <label class="text-xs space-y-0.5 block"><span>車位需求</span><select id="edm-parking">${PARKING_PREFS.map((s) => `<option value="${esc(s)}" ${d.parkingPref === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
-        <label class="text-xs space-y-0.5 block"><span>購屋目的</span><select id="edm-purpose">${PURPOSES.map((s) => `<option value="${esc(s)}" ${d.purpose === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
         <label class="text-xs space-y-0.5 block"><span>預算上限（萬）</span><input id="edm-budget" type="number" step="any" value="${d.budgetMax || 0}" /></label>
         <label class="text-xs space-y-0.5 block"><span>預算彈性 %</span><input id="edm-flex" type="number" value="${d.budgetFlexPct ?? 10}" /></label>
         <label class="text-xs space-y-0.5 block"><span>最低實坪（坪）</span><input id="edm-ping" type="number" step="any" value="${d.minPingMain || 0}" /></label>
+        <label class="text-xs space-y-0.5 block"><span>購屋目的</span><select id="edm-purpose">${PURPOSES.map((s) => `<option value="${esc(s)}" ${d.purpose === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
         <label class="text-xs space-y-0.5 block"><span>格局</span><input id="edm-layout" type="text" value="${esc(d.layout || '')}" /></label>
-        <label class="text-xs space-y-0.5 block col-span-1 sm:col-span-2"><span>目標行政區</span><input id="edm-districts" type="text" value="${esc((d.prefDistricts || []).join(' '))}" placeholder="空白或逗號分隔，例：中山區 松山區" /></label>
+        <label class="text-xs space-y-0.5 block col-span-2 sm:col-span-1"><span>目標行政區</span><input id="edm-districts" type="text" value="${esc((d.prefDistricts || []).join(' '))}" placeholder="空白或逗號分隔" /></label>
       </div>
       <div class="space-y-1">
         <span class="text-xs font-semibold text-[var(--foreground)] block">目標建築類型（可複選）</span>
@@ -3678,6 +4099,55 @@ function openEditDemandModal(demandId) {
         <label class="text-xs space-y-0.5 block"><span>必備條件／需求備註</span><input id="edm-must" type="text" value="${esc(d.mustHave || '')}" placeholder="例：近捷運、需電梯、三房兩衛" /></label>
         <label class="text-xs space-y-0.5 block"><span>明確抗性</span><input id="edm-deal" type="text" value="${esc(d.dealBreaker || '')}" placeholder="例：不看低樓層、不要無電梯" /></label>
       </div>
+
+      <!-- 第二層：進階配對條件（折疊選填） -->
+      <details class="rounded-xl border border-[var(--border)] bg-[var(--background)] p-2.5 text-xs" ${hasAdv ? 'open' : ''}>
+        <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">⚙ 進階配對條件（選填：路段、屋齡、房數、權狀坪、排除樓層、自備款）</summary>
+        <div class="mt-2.5 space-y-2.5">
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <label class="space-y-0.5 block col-span-2 sm:col-span-3">
+              <span class="text-[var(--muted-foreground)]">路段／捷運／學區關鍵字</span>
+              <input id="edm-road-kw" type="text" value="${esc(d.roadKeywords || '')}" placeholder="空白或逗號分隔，例：南京東路 松江南京 敦化國小" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-0.5 block">
+              <span class="text-[var(--muted-foreground)]">屋齡上限（年）</span>
+              <input id="edm-max-age" type="number" step="1" min="0" value="${d.maxAge ?? ''}" placeholder="留空不限" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-0.5 block">
+              <span class="text-[var(--muted-foreground)]">最少房數</span>
+              <input id="edm-rooms-min" type="number" step="1" min="0" value="${d.roomsMin ?? ''}" placeholder="不限" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-0.5 block">
+              <span class="text-[var(--muted-foreground)]">最多房數</span>
+              <input id="edm-rooms-max" type="number" step="1" min="0" value="${d.roomsMax ?? ''}" placeholder="不限" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-0.5 block">
+              <span class="text-[var(--muted-foreground)]">權狀坪數（最小）</span>
+              <input id="edm-size-min" type="number" step="0.5" min="0" value="${d.sizeMin ?? ''}" placeholder="不限" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-0.5 block">
+              <span class="text-[var(--muted-foreground)]">權狀坪數（最大）</span>
+              <input id="edm-size-max" type="number" step="0.5" min="0" value="${d.sizeMax ?? ''}" placeholder="不限" class="bg-[var(--card)]" />
+            </label>
+            <label class="space-y-0.5 block">
+              <span class="text-[var(--muted-foreground)]">自備款（萬）</span>
+              <input id="edm-down-pay" type="number" step="10" min="0" value="${d.downPayment ?? ''}" placeholder="選填" class="bg-[var(--card)]" />
+            </label>
+          </div>
+          <div class="space-y-1">
+            <span class="text-[var(--muted-foreground)] font-semibold block">排除樓層／條件（可複選）</span>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              ${FLOOR_AVOID_OPTIONS.map((opt) => `
+                <label class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] cursor-pointer select-none">
+                  <input type="checkbox" name="edm-floor-avoid" value="${esc(opt)}" class="accent-[var(--primary)] shrink-0" ${curAvoid.has(opt) ? 'checked' : ''} />
+                  <span class="truncate">${esc(opt)}</span>
+                </label>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      </details>
+
       <label class="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs cursor-pointer select-none">
         <input id="edm-external" type="checkbox" class="accent-[var(--primary)] shrink-0" ${isExt ? 'checked' : ''} />
         <span class="font-medium text-[var(--foreground)]">非本人自客（同業／中人介紹客需）</span>
@@ -3703,8 +4173,10 @@ function openEditDemandModal(demandId) {
       .map((x) => x.trim())
       .filter(Boolean);
     const prefTypes = [...document.querySelectorAll('input[name="edm-type"]:checked')].map((el) => el.value);
+    const floorAvoid = [...document.querySelectorAll('input[name="edm-floor-avoid"]:checked')].map((el) => el.value);
     const isExternalBuyer = Boolean(document.getElementById('edm-external')?.checked);
     d.status = document.getElementById('edm-status').value;
+    d.urgency = document.getElementById('edm-urgency').value || '中';
     d.isExternalBuyer = isExternalBuyer;
     d.source = isExternalBuyer ? '配案' : '個人';
     d.parkingPref = document.getElementById('edm-parking').value;
@@ -3717,6 +4189,14 @@ function openEditDemandModal(demandId) {
     d.prefTypes = prefTypes.length ? prefTypes : ['電梯大樓'];
     d.mustHave = document.getElementById('edm-must').value.trim();
     d.dealBreaker = document.getElementById('edm-deal').value.trim();
+    d.roadKeywords = document.getElementById('edm-road-kw').value.trim();
+    d.maxAge = toNullableNumber(document.getElementById('edm-max-age').value);
+    d.roomsMin = toNullableNumber(document.getElementById('edm-rooms-min').value);
+    d.roomsMax = toNullableNumber(document.getElementById('edm-rooms-max').value);
+    d.sizeMin = toNullableNumber(document.getElementById('edm-size-min').value);
+    d.sizeMax = toNullableNumber(document.getElementById('edm-size-max').value);
+    d.floorAvoid = floorAvoid;
+    d.downPayment = toNullableNumber(document.getElementById('edm-down-pay').value);
     d.updatedAt = nowIso();
     closeModal();
     persist(`已更新「${buyer?.name || '買方'}」的購屋需求單`);
@@ -4619,12 +5099,19 @@ function bindEvents() {
   });
 
   // Live bindings (auto-save)
+  const NULLABLE_NUM_FIELDS = new Set(['rooms', 'floor', 'floorTotal', 'maxAge', 'roomsMin', 'roomsMax', 'sizeMin', 'sizeMax', 'downPayment']);
   document.querySelectorAll('[data-bind]').forEach((el) => {
     const [col, id, field] = el.dataset.bind.split(':');
     const apply = (rerender) => {
       const rec = byId(db[col], id);
       if (!rec) return;
-      rec[field] = el.type === 'number' ? (el.value === '' ? 0 : Number(el.value)) : el.value;
+      if (el.type === 'number') {
+        rec[field] = NULLABLE_NUM_FIELDS.has(field)
+          ? toNullableNumber(el.value)
+          : (el.value === '' ? 0 : Number(el.value));
+      } else {
+        rec[field] = el.value;
+      }
       rec.updatedAt = nowIso();
       if (col === 'houses' && ['city', 'district', 'addressRaw'].includes(field)) {
         rec.addressKey = normalizeAddressKey(rec.city, rec.district, rec.addressRaw);
@@ -4633,7 +5120,7 @@ function bindEvents() {
       if (rerender) render();
     };
     if (el.tagName === 'SELECT' || el.type === 'date') el.onchange = () => apply(true);
-    else { el.oninput = () => apply(false); el.onblur = () => { if (['title', 'name', 'alias', 'ownerName', 'buildingRegNo', 'city', 'district', 'addressRaw', 'addressRange', 'priceAsk', 'competitorUrl'].includes(field)) render(); }; }
+    else { el.oninput = () => apply(false); el.onblur = () => { if (['title', 'name', 'alias', 'ownerName', 'buildingRegNo', 'city', 'district', 'addressRaw', 'addressRange', 'builtDate', 'priceAsk', 'competitorUrl'].includes(field)) render(); }; }
   });
 
   // Multi-phone live bindings (auto-save + auto-normalize phoneKey)
@@ -4697,11 +5184,25 @@ function bindEvents() {
     el.onblur = () => updateAddr(true);
   });
 
-  // Market Research Sandbox (市調獨立沙盒) bindings — purely in-memory, zero side-effects on db
+  // Market Research Sandbox (市調唯讀沙盒) bindings — purely in-memory, zero side-effects on db
   const selMarketDist = document.getElementById('sel-market-district');
   if (selMarketDist) {
     selMarketDist.onchange = () => {
       marketSandbox.selectedDistrict = selMarketDist.value;
+      render();
+    };
+  }
+  const selMarketCrmProp = document.getElementById('sel-market-crm-prop');
+  if (selMarketCrmProp) {
+    selMarketCrmProp.onchange = () => {
+      marketSandbox.selectedPropRef = selMarketCrmProp.value;
+      render();
+    };
+  }
+  const selMarketCrmDemand = document.getElementById('sel-market-crm-demand');
+  if (selMarketCrmDemand) {
+    selMarketCrmDemand.onchange = () => {
+      marketSandbox.selectedDemandId = selMarketCrmDemand.value;
       render();
     };
   }
@@ -4722,22 +5223,31 @@ function bindEvents() {
     btnMarketCalc.onclick = () => {
       document.querySelectorAll('[data-ms-prop]').forEach((el) => { marketSandbox.prop[el.dataset.msProp] = el.value; });
       document.querySelectorAll('[data-ms-demand]').forEach((el) => { marketSandbox.demand[el.dataset.msDemand] = el.value; });
-      const res = computeMarketSandboxScores();
-      if (!res) {
+      const engineReady = Boolean(typeof window !== 'undefined' && window.CCLinMarketEngine);
+      if (!engineReady) {
         showToast('尚未載入 CCLinMarketEngine 算分引擎，請確認網路連線');
         return;
       }
-      const box = document.getElementById('market-score-results');
+      const isPropSub = marketSandbox.sandboxSub !== 'demand';
+      const target = isPropSub ? buildSandboxPropTarget() : buildSandboxDemandTarget();
+      const scoreVal = calcMarketFitSafe(target);
+      const box = document.getElementById('market-sandbox-result');
       if (box) {
-        box.innerHTML = [
-          renderMarketScoreTile('內部配對分數', '物件 × 客需', res.internal),
-          renderMarketScoreTile('物件外部可賣度', '物件對照市場熱度', res.propMarketFit),
-          renderMarketScoreTile('客需市場接受度', '客需對照市場熱度', res.demandMarketFit),
-        ].join('');
+        if (isPropSub) {
+          const insight = calcUnitPriceDiffInsight(target.price, target.size, target.district, target.buildingType, marketSandbox.data);
+          box.innerHTML = `
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 items-stretch">
+              ${renderMarketScoreTile('物件外部可賣度', '自由物件對照市場熱度', scoreVal)}
+              <div class="flex flex-col justify-center">${renderUnitPriceDiffBanner(insight)}</div>
+            </div>
+          `;
+        } else {
+          box.innerHTML = renderMarketScoreTile('客需市場接受度', '自由客需對照市場熱度', scoreVal);
+        }
       } else {
         render();
       }
-      showToast(`試算完成｜配對 ${res.internal}%・可賣度 ${res.propMarketFit ?? '—'}%・接受度 ${res.demandMarketFit ?? '—'}%`);
+      showToast(isPropSub ? `試算完成｜物件外部可賣度 ${scoreVal ?? '—'}%` : `試算完成｜客需市場接受度 ${scoreVal ?? '—'}%`);
     };
   }
   const btnMarketReset = document.getElementById('btn-market-reset');
@@ -4746,9 +5256,8 @@ function bindEvents() {
       const defaults = createDefaultMarketSandboxInputs();
       marketSandbox.prop = defaults.prop;
       marketSandbox.demand = defaults.demand;
-      computeMarketSandboxScores();
       render();
-      showToast('已還原中山區示範數值並重新試算');
+      showToast('已還原中山區示範數值');
     };
   }
 
@@ -4762,6 +5271,8 @@ function bindEvents() {
       else if (a === 'sales-sub') { ui.salesSub = btn.dataset.sub; ui.mobileDetailOpen = false; render(); }
       else if (a === 'dev-sub') { ui.devSub = btn.dataset.sub; ui.mobileDetailOpen = false; render(); if (ui.devSub === 'market' && marketSandbox.status === 'idle') loadMarketSummary(false); }
       else if (a === 'market-reload') { loadMarketSummary(true); }
+      else if (a === 'market-calc-tab') { marketSandbox.calcTab = btn.dataset.tab; render(); }
+      else if (a === 'market-sandbox-sub') { marketSandbox.sandboxSub = btn.dataset.sub; render(); }
       else if (a === 'match-role') { ui.matchRoleFilter = btn.dataset.val; render(); }
       else if (a === 'demand-filter') { ui.demandFilter = btn.dataset.val; render(); }
       else if (a === 'toggle-demand-sort') { ui.demandSort = ui.demandSort === 'asc' ? 'desc' : 'asc'; render(); }

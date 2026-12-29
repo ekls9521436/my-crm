@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.2-beta — 核心資料/工具、雲端同步、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步與簡報分享設定
+// C.C.LIN.房仲作業系統 v1.1.2 — 核心資料/工具、雲端同步、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步與簡報分享設定
 
 const STORAGE_KEY = 'zhongshan_crm_v1_frozen';
 const CLOUD_CFG_KEY = 'cclin_crm_cloud_cfg_v1';
@@ -15,6 +15,9 @@ const DEMAND_SOURCES = ['個人', '配案'];
 const CONTRACT_TYPES = ['專任', '一般', '口頭', '未提供'];
 const LISTING_STATUSES = ['銷售中', '收斡議價中', '暫停銷售', '已成交', '委託到期／撤案'];
 const DEMAND_STATUSES = ['急尋積極', '正常看屋', '暫緩', '已成交', '已失效／他購'];
+const DEMAND_URGENCIES = ['高', '中', '低'];
+const FLOOR_AVOID_OPTIONS = ['1F', '頂加', '4F', '無電梯高樓'];
+const ELEVATOR_OPTIONS = ['', '有', '無'];
 const MATCH_STAGES = ['未通知', '已推薦', '已預約帶看', '已帶看', '有興趣', '出價／斡旋', '已成交', '跳過'];
 const OFFER_TYPES = ['口頭出價', '要約書', '斡旋金'];
 const OFFER_RESULTS = ['議價中', '屋主婉拒', '加價再談', '合意成交', '買方撤回'];
@@ -49,11 +52,109 @@ const REQUIRED_TABLES = [
 const SRC_CLS = { '個人': 'tint-success', '公司': 'tint-primary', '配案': 'tint-warning' };
 const ROLE_CLS = { '全泡': 'tint-success', '出案': 'tint-primary', '出客': 'tint-warning' };
 const PERM_CLS = { '正常聯絡': 'tint-success', '暫停聯繫': 'tint-warning', '明確拒聯': 'tint-error' };
+const URGENCY_CLS = { '高': 'tint-error', '中': 'tint-warning', '低': 'tint-muted' };
 const LISTING_ST_CLS = { '銷售中': 'tint-primary', '收斡議價中': 'tint-warning', '暫停銷售': 'tint-muted', '已成交': 'tint-success', '委託到期／撤案': 'tint-error' };
 
 // =========================================================================
 // 2. Date / Normalization / Formatting Utilities
 // =========================================================================
+function toNullableNumber(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'string' && val.trim() === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+// 動態屋齡換算：支援民國年（民國85年、085/04/12、85年）與西元年（1996、1996-05-01），無法解析回傳 null
+function calcHouseAge(builtDate) {
+  const s = String(builtDate || '').trim();
+  if (!s) return null;
+  const nowYear = new Date().getFullYear();
+  let westYear = null;
+
+  const rocLabel = s.match(/民國\s*0?(\d{2,3})\s*年?/);
+  if (rocLabel) {
+    const ry = Number(rocLabel[1]);
+    if (ry >= 1 && ry <= 200) westYear = ry + 1911;
+  }
+  if (westYear === null) {
+    const westMatch = s.match(/(19\d{2}|20\d{2})/);
+    if (westMatch) westYear = Number(westMatch[1]);
+  }
+  if (westYear === null) {
+    const rocSlash = s.match(/^0?(\d{2,3})[\/\-.年]/);
+    if (rocSlash) {
+      const ry = Number(rocSlash[1]);
+      if (ry >= 20 && ry <= 160) westYear = ry + 1911;
+    }
+  }
+  if (westYear === null) {
+    const compact7 = s.match(/^0?(\d{2,3})\d{4}$/);
+    if (compact7) {
+      const ry = Number(compact7[1]);
+      if (ry >= 20 && ry <= 160) westYear = ry + 1911;
+    }
+  }
+  if (westYear === null && /^\d{2,3}$/.test(s)) {
+    const ry = Number(s);
+    if (ry >= 20 && ry <= 160) westYear = ry + 1911;
+  }
+  if (westYear === null || !Number.isFinite(westYear) || westYear < 1912 || westYear > nowYear + 10) return null;
+  return Math.max(0, nowYear - westYear);
+}
+
+// 解析總表「樓層」或地址中的樓層／總樓層（例：5/12、5F/12F、5樓/共12層、3樓之1）
+function parseMasterFloorInfo(rawFloor, rawAddr = '') {
+  const clean = (s) => String(s || '').replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).trim();
+  const s = clean(rawFloor);
+  let floor = null;
+  let floorTotal = null;
+
+  if (s) {
+    // Pattern: 5/12, 5F/12F, 5樓 / 共12層, B1/12, 1-2/3
+    const slashM = s.match(/([bB]?\d+)\s*(?:[-~～]\s*\d+)?\s*[fF樓層]?\s*[\/／]\s*共?\s*(\d+)\s*[fF樓層]?/);
+    if (slashM) {
+      floor = /^b/i.test(slashM[1]) ? -Math.abs(Number(slashM[1].slice(1))) : Number(slashM[1]);
+      floorTotal = Number(slashM[2]);
+    } else {
+      const totM = s.match(/共\s*(\d+)\s*[fF樓層]/);
+      if (totM) floorTotal = Number(totM[1]);
+      const flM = s.match(/(?:^|[^\d])([bB]\d+|\d+)\s*[fF樓]/);
+      if (flM) {
+        floor = /^b/i.test(flM[1]) ? -Math.abs(Number(flM[1].slice(1))) : Number(flM[1]);
+      } else if (/^\d{1,2}$/.test(s)) {
+        floor = Number(s);
+      }
+    }
+  }
+
+  if (floor === null && rawAddr) {
+    const a = clean(rawAddr);
+    const addrFl = a.match(/(?:號|巷|弄|路|街|段)[^\d]*?(\d{1,2})\s*[fF樓]/);
+    if (addrFl) floor = Number(addrFl[1]);
+  }
+
+  return {
+    floor: Number.isFinite(floor) ? floor : null,
+    floorTotal: Number.isFinite(floorTotal) && floorTotal > 0 ? floorTotal : null,
+  };
+}
+
+// 解析總表「現況格局」房數（例：3房2廳2衛、2+1房、套房→1、開放式→null）
+function parseMasterRoomsCount(rawLayout) {
+  const s = String(rawLayout || '').replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).trim();
+  if (!s) return null;
+  const plusM = s.match(/(\d+)\s*\+\s*(\d+)\s*房/);
+  if (plusM) return Number(plusM[1]) + Number(plusM[2]);
+  const numM = s.match(/(\d+)\s*房/);
+  if (numM) return Number(numM[1]);
+  const cnMap = { '一': 1, '二': 2, '兩': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+  const cnM = s.match(/([一二兩三四五六七八九])\s*房/);
+  if (cnM && cnMap[cnM[1]]) return cnMap[cnM[1]];
+  if (/套房/.test(s)) return 1;
+  return null;
+}
+
 function formatDate(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
@@ -807,6 +908,16 @@ function normalizeListingBottomMeta(d) {
       dm.isExternalBuyer = dm.source === '配案';
     }
     dm.source = dm.isExternalBuyer ? '配案' : '個人';
+    if (!DEMAND_URGENCIES.includes(dm.urgency)) dm.urgency = '中';
+    if (typeof dm.roadKeywords !== 'string') dm.roadKeywords = '';
+    dm.maxAge = toNullableNumber(dm.maxAge);
+    dm.roomsMin = toNullableNumber(dm.roomsMin);
+    dm.roomsMax = toNullableNumber(dm.roomsMax);
+    dm.sizeMin = toNullableNumber(dm.sizeMin);
+    dm.sizeMax = toNullableNumber(dm.sizeMax);
+    dm.downPayment = toNullableNumber(dm.downPayment);
+    if (!Array.isArray(dm.floorAvoid)) dm.floorAvoid = [];
+    else dm.floorAvoid = [...new Set(dm.floorAvoid.filter((x) => FLOOR_AVOID_OPTIONS.includes(x)))];
   });
   (d.devCases || []).forEach((dv) => {
     if (typeof dv.ownerName !== 'string') dv.ownerName = '';
@@ -823,12 +934,27 @@ function normalizeListingBottomMeta(d) {
     if (!h.district) h.district = '中山區';
     if (h.buildingRegNo && !isValidRegNo(h.buildingRegNo)) h.buildingRegNo = '';
     if (h.builtDate) h.builtDate = cleanPlaceholder(h.builtDate);
-    // Smoothly merge legacy separate floor/unit into addressRaw if not already present
-    const legacyPos = String(h.unit || h.floor || '').trim();
+    // Smoothly merge legacy string floor/unit (e.g. "15F-5") into addressRaw and parse structured floor/floorTotal
+    const rawFloorStr = typeof h.floor === 'string' ? h.floor.trim() : '';
+    const legacyPos = String(h.unit || (/[樓fF層]/.test(rawFloorStr) ? rawFloorStr : '')).trim();
     if (legacyPos && h.addressRaw && !/[樓fF]/.test(h.addressRaw)) {
       const prettyPos = legacyPos.replace(/(\d+)[fF](?:[-之](\d+))?/g, (_, fl, un) => un ? `${fl}樓之${un}` : `${fl}樓`);
       h.addressRaw = `${h.addressRaw}${prettyPos}`;
     }
+    if (rawFloorStr && !/^-?\d+$/.test(rawFloorStr)) {
+      const parsedFl = parseMasterFloorInfo(rawFloorStr, h.addressRaw);
+      h.floor = parsedFl.floor;
+      if (toNullableNumber(h.floorTotal) === null && parsedFl.floorTotal !== null) {
+        h.floorTotal = parsedFl.floorTotal;
+      }
+    } else {
+      h.floor = toNullableNumber(h.floor);
+    }
+    h.floorTotal = toNullableNumber(h.floorTotal);
+    h.rooms = toNullableNumber(h.rooms);
+    if (h.hasElevator === true) h.hasElevator = '有';
+    else if (h.hasElevator === false) h.hasElevator = '無';
+    else if (!ELEVATOR_OPTIONS.includes(h.hasElevator)) h.hasElevator = '';
     h.addressKey = normalizeAddressKey(h.city, h.district, h.addressRaw);
     if (!Array.isArray(h.owners)) h.owners = [];
     if (!Array.isArray(h.relatedContacts)) h.relatedContacts = [];
@@ -1041,7 +1167,7 @@ function updateSaveStatusUI() {
 function buildGasScript(tokenSample) {
   const safeTok = String(tokenSample || '請換成你的專屬隨機密鑰_例如_CCLIN2026xyz').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
       return `// =========================================================================
-// C.C.LIN.房仲作業系統 v1.1.2-beta — Google 硬碟雲端資料庫＋總表同步＋永久鎖檔快照＋CRM 副行事曆（含鏡像清理）＋簡報分享 (Code.gs)
+// C.C.LIN.房仲作業系統 v1.1.2 — Google 硬碟雲端資料庫＋總表同步＋永久鎖檔快照＋CRM 副行事曆（含鏡像清理）＋簡報分享 (Code.gs)
 // 1. 必開服務：Apps Script 左側「服務 +」→ 新增「Drive API」（v2 或 v3 皆相容）
 // 2. 升級部署步驟：覆蓋貼上本腳本 → Ctrl+S 存檔 → 部署 → 管理部署作業 → 編輯
 //    → 版本選「建立新版本」→ 部署（網址不變！首次啟用行事曆同步時請允許 Google 日曆授權）
@@ -1160,8 +1286,8 @@ function doGet(e) {
   }
   return jsonOut_({
     ok: true,
-    service: 'C.C.LIN CRM Drive & Calendar Sync v1.1.2-beta',
-    version: '1.1.2-beta',
+    service: 'C.C.LIN CRM Drive & Calendar Sync v1.1.2',
+    version: '1.1.2',
     supportsLockedBackups: true,
     supportsCalendarSync: true,
     supportsFullCalendarSync: true,
@@ -1513,6 +1639,8 @@ function parseMasterSheet_(sheet, sheetName) {
       zoning: zoning,
       contractType: contractType,
       contractEnd: contractEnd,
+      floor: floorText,
+      layout: layoutText,
       note: noteParts.join('\\n'),
     });
   }
@@ -1834,7 +1962,7 @@ function doPost(e) {
       const live = findFile_(folder, LIVE_FILE_NAME);
       return jsonOut_({
         ok: true,
-        version: '1.1.2-beta',
+        version: '1.1.2',
         supportsLockedBackups: true,
         supportsCalendarSync: true,
         supportsFullCalendarSync: true,
@@ -2783,12 +2911,96 @@ function evaluateDynamicMatches() {
       if (demand.parkingPref === '必備坡平') reasons.push('具坡平車位');
       else if (demand.parkingPref === '坡平或機械皆可') reasons.push(`具${pType}車位`);
 
+      // v1.1.2 Advanced Demand Criteria (optional — legacy demands with blank fields stay 100% untouched)
+      const advRoadKws = String(demand.roadKeywords || '')
+        .split(/[\s,，、/／]+/)
+        .map((x) => x.trim().toLowerCase())
+        .filter(Boolean);
+      if (advRoadKws.length > 0) {
+        const houseBlob = [house.district, house.addressRaw, house.title, house.acquiredNote, listing.viewingRule].join(' ').toLowerCase();
+        const kwHits = advRoadKws.filter((kw) => houseBlob.includes(kw));
+        if (kwHits.length > 0) {
+          score += 5;
+          reasons.push(`命中路段／關鍵字（${kwHits.join('、')}）`);
+        } else {
+          warns.push(`未含偏好路段（${advRoadKws.slice(0, 3).join('／')}）`);
+        }
+      }
+
+      const dMaxAge = toNullableNumber(demand.maxAge);
+      if (dMaxAge !== null && dMaxAge > 0) {
+        const hAge = calcHouseAge(house.builtDate);
+        if (hAge !== null) {
+          if (hAge <= dMaxAge) {
+            reasons.push(`屋齡約 ${hAge} 年（≤ ${dMaxAge} 年）`);
+          } else {
+            score -= (hAge - dMaxAge > 10 ? 15 : 8);
+            warns.push(`屋齡約 ${hAge} 年（超過上限 ${dMaxAge} 年）`);
+          }
+        }
+      }
+
+      const dRoomsMin = toNullableNumber(demand.roomsMin);
+      const dRoomsMax = toNullableNumber(demand.roomsMax);
+      const hRooms = toNullableNumber(house.rooms);
+      if ((dRoomsMin !== null || dRoomsMax !== null) && hRooms !== null) {
+        const lo = dRoomsMin !== null ? dRoomsMin : 0;
+        const hi = dRoomsMax !== null ? dRoomsMax : Infinity;
+        if (hRooms >= lo && hRooms <= hi) {
+          reasons.push(`${hRooms} 房符合區間`);
+        } else {
+          score -= 10;
+          warns.push(`格局 ${hRooms} 房（要 ${dRoomsMin ?? '不限'}–${dRoomsMax ?? '不限'} 房）`);
+        }
+      }
+
+      const dSizeMin = toNullableNumber(demand.sizeMin);
+      const dSizeMax = toNullableNumber(demand.sizeMax);
+      const hPingTotal = Number(house.pingTotal) || 0;
+      if ((dSizeMin !== null || dSizeMax !== null) && hPingTotal > 0) {
+        const lo = dSizeMin !== null ? dSizeMin : 0;
+        const hi = dSizeMax !== null ? dSizeMax : Infinity;
+        if (hPingTotal >= lo && hPingTotal <= hi) {
+          reasons.push(`權狀 ${hPingTotal} 坪符合區間`);
+        } else {
+          score -= 10;
+          warns.push(`權狀 ${hPingTotal} 坪（要 ${dSizeMin ?? '不限'}–${dSizeMax ?? '不限'} 坪）`);
+        }
+      }
+
+      const dFloorAvoid = Array.isArray(demand.floorAvoid) ? demand.floorAvoid.filter(Boolean) : [];
+      let floorAvoidHits = [];
+      if (dFloorAvoid.length > 0) {
+        const parsedFl = parseMasterFloorInfo('', house.addressRaw);
+        const effFloor = toNullableNumber(house.floor) ?? parsedFl.floor;
+        const houseText = [house.title, house.addressRaw, house.acquiredNote, listing.viewingRule].join(' ');
+        const noElevator = house.hasElevator === '無' || (!house.hasElevator && house.buildingType === '公寓');
+        if (dFloorAvoid.includes('1F') && effFloor === 1) floorAvoidHits.push('1F');
+        if (dFloorAvoid.includes('4F') && effFloor === 4) floorAvoidHits.push('4F');
+        if (dFloorAvoid.includes('頂加') && /頂加|頂樓加蓋/.test(houseText)) floorAvoidHits.push('頂加');
+        if (dFloorAvoid.includes('無電梯高樓') && noElevator && effFloor !== null && effFloor >= 4) floorAvoidHits.push('無電梯高樓');
+        if (floorAvoidHits.length > 0) {
+          score -= 25;
+          warns.push(`命中排除條件（${floorAvoidHits.join('、')}）`);
+        }
+      }
+
+      const dDownPay = toNullableNumber(demand.downPayment);
+      if (dDownPay !== null && dDownPay > 0 && ask > 0) {
+        const dpPct = Math.round((dDownPay / ask) * 100);
+        if (dpPct >= 20) reasons.push(`自備款 ${dDownPay}萬（約 ${dpPct}%）`);
+        else warns.push(`自備款 ${dDownPay}萬（僅約 ${dpPct}%，留意貸款成數）`);
+      }
+
+      score = Math.max(0, Math.min(100, Math.round(score)));
+
       // Detect price drop newly fitting
       const isPriceDropNewFit = !!(recentDrop && bud > 0 && recentDrop.oldPrice > bud && recentDrop.newPrice <= bud);
 
       let fitTier = '部分符合';
       let fitCls = 'tint-primary';
-      if (score >= 85 && budgetLevel === 'ok') { fitTier = '高度吻合'; fitCls = 'tint-success'; }
+      if (floorAvoidHits.length > 0) { fitTier = '命中排除條件'; fitCls = 'tint-error'; }
+      else if (score >= 85 && budgetLevel === 'ok') { fitTier = '高度吻合'; fitCls = 'tint-success'; }
       else if (budgetLevel === 'stretch') { fitTier = '微超預算・可談'; fitCls = 'tint-warning'; }
 
       const existing = db.matches.find((m) => m.listingId === listing.id && m.demandId === demand.id) || null;
@@ -2803,9 +3015,10 @@ function evaluateDynamicMatches() {
     });
   });
 
-  // Score-first sorting (high matchScore first; roleWeight as tiebreaker)
+  // Score-first sorting (high matchScore first; urgency & roleWeight as tiebreakers)
   const roleWeight = { '全泡': 3, '出案': 2, '出客': 1 };
-  results.sort((a, b) => (b.score - a.score) || (roleWeight[b.role] - roleWeight[a.role]));
+  const urgencyWeight = { '高': 3, '中': 2, '低': 1 };
+  results.sort((a, b) => (b.score - a.score) || ((urgencyWeight[b.demand?.urgency] || 2) - (urgencyWeight[a.demand?.urgency] || 2)) || (roleWeight[b.role] - roleWeight[a.role]));
   return results;
 }
 
@@ -3601,20 +3814,20 @@ function openDataModal() {
 
         <!-- Collapsible Setup Guide + Copyable GAS Code -->
         <details class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 text-xs">
-          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">📖 GAS 設定與 v1.0.20 升級教學（CRM 待辦副行事曆＋簡報分享連結＋鎖檔快照）</summary>
+          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">📖 GAS 設定與 v1.1.2 升級教學（CRM 待辦副行事曆＋簡報分享連結＋鎖檔快照）</summary>
           <div class="mt-2.5 space-y-2 text-[var(--muted-foreground)] leading-relaxed">
             <div class="p-2.5 rounded-lg tint-warning border border-warning-soft text-[var(--foreground)]">
-              <b>⚠ v1.0.20 升級提醒：</b>啟用跨裝置「📽 簡報分享連結」與獨立「📆 CRM 待辦」副行事曆自動同步，請<b>重新複製下方最新版 <code>Code.gs</code></b>，並在 Apps Script 執行「<b>部署 → 管理部署作業 → 建立新版本</b>」（原本網址不變，無需重填）。
+              <b>⚠ v1.1.2 升級提醒：</b>啟用跨裝置「📽 簡報分享連結」與獨立「📆 CRM 待辦」副行事曆自動同步，請<b>重新複製下方最新版 <code>Code.gs</code></b>，並在 Apps Script 執行「<b>部署 → 管理部署作業 → 建立新版本</b>」（原本網址不變，無需重填）。
             </div>
             <ol class="list-decimal pl-4 space-y-1">
               <li>打開 <a href="https://script.google.com/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] font-semibold underline">script.google.com</a>（登入你的 Google 帳號）→ 進入既有專案（或點「新專案」）。</li>
               <li><b>確認服務（總表同步專用）</b>：左側選單「<b>服務 +</b>」已新增「<b>Drive API</b>」（v2 或 v3 皆可）。</li>
-              <li>清空 <code>Code.gs</code>，按下方「<b>📋 一鍵複製 GAS 腳本 v1.0.20</b>」貼上並按 <code>Ctrl+S</code> 存檔（已自動帶入你的密鑰）。</li>
+              <li>清空 <code>Code.gs</code>，按下方「<b>📋 一鍵複製 GAS 腳本 v1.1.2</b>」貼上並按 <code>Ctrl+S</code> 存檔（已自動帶入你的密鑰）。</li>
               <li>點右上「<b>部署 → 管理部署作業 → 點鉛筆編輯 → 版本選「建立新版本」→ 部署</b>」（首次啟用日曆會跳出 Google 日曆授權確認，請點允許）。</li>
               <li>回到上方按「<b>儲存並測試</b>」，看到 <code>CRM 待辦副行事曆同步已就緒 ✓</code> 即可使用！</li>
             </ol>
             <div class="flex justify-end">
-              <button type="button" id="btn-copy-gas" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">📋 一鍵複製 GAS 腳本 v1.0.20（自動帶入密鑰）</button>
+              <button type="button" id="btn-copy-gas" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">📋 一鍵複製 GAS 腳本 v1.1.2（自動帶入密鑰）</button>
             </div>
             <pre id="gas-code-preview" class="text-[11px] bg-[var(--background)] border border-[var(--border)] rounded-lg p-2.5 overflow-x-auto max-h-44 whitespace-pre"></pre>
           </div>
@@ -3641,7 +3854,7 @@ function openDataModal() {
           <button id="btn-clear-all" class="px-2.5 py-1 text-xs font-bold btn-danger-outline">清空全部資料</button>
         </div>
         <div class="flex justify-between items-center">
-          <span class="text-xs text-[var(--muted-foreground)]">重置為 v1.1.2-beta 示範資料庫</span>
+          <span class="text-xs text-[var(--muted-foreground)]">重置為 v1.1.2 示範資料庫</span>
           <button id="btn-reset" class="text-xs font-semibold text-[var(--primary)] hover:underline">還原預設範例</button>
         </div>
       </div>
@@ -3690,7 +3903,7 @@ function openDataModal() {
         testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦至「CRM 待辦」副行事曆，並鏡像清理 ${fs.deleted || 0} 筆已不存在於 CRM 的殘留事件（未指定時間預設排於當天 21:00–21:30）。`;
       } else if (fs.unsupported) {
         testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft';
-        testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦；但雲端 GAS 尚未支援 fullSyncCalendar 鏡像清理，請複製下方 v1.1.2-beta GAS 腳本並「管理部署作業 → 建立新版本」重新部署。`;
+        testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦；但雲端 GAS 尚未支援 fullSyncCalendar 鏡像清理，請複製下方 v1.1.2 GAS 腳本並「管理部署作業 → 建立新版本」重新部署。`;
       } else {
         testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft';
         testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦，但鏡像清理未完成（${fs.error || '請確認 GAS 版本與授權'}）。`;
@@ -3698,7 +3911,7 @@ function openDataModal() {
       render();
     } else {
       testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft';
-      testMsgEl.textContent = `同步完成：成功 ${res.synced} 筆、失敗 ${res.failed} 筆${fs.ok ? `、清理殘留 ${fs.deleted || 0} 筆` : ''}（請確認 GAS 已升級為 v1.1.2-beta 並授權日曆權限）。`;
+      testMsgEl.textContent = `同步完成：成功 ${res.synced} 筆、失敗 ${res.failed} 筆${fs.ok ? `、清理殘留 ${fs.deleted || 0} 筆` : ''}（請確認 GAS 已升級為 v1.1.2 並授權日曆權限）。`;
       render();
     }
   };
@@ -3714,7 +3927,7 @@ function openDataModal() {
   document.getElementById('btn-copy-gas').onclick = () => {
     const scriptText = buildGasScript(tokEl.value.trim());
     navigator.clipboard?.writeText(scriptText).catch(() => {});
-    showToast('已複製 Google Apps Script v1.1.2-beta 腳本（含你的密鑰）');
+    showToast('已複製 Google Apps Script v1.1.2 腳本（含你的密鑰）');
   };
   document.getElementById('btn-cloud-save-test').onclick = async () => {
     syncCfgFromInputs();
@@ -3738,8 +3951,8 @@ function openDataModal() {
         const calStatus = res.supportsCalendarSync
           ? (res.supportsFullCalendarSync
             ? `｜「${res.calendarName || 'CRM 待辦'}」副行事曆同步＋鏡像清理已就緒 ✓`
-            : `｜「${res.calendarName || 'CRM 待辦'}」副行事曆同步已就緒（⚠ 更新 v1.1.2-beta GAS 可啟用殘留事件鏡像清理）`)
-          : '｜⚠ 請複製 v1.1.2-beta GAS 腳本並「管理部署作業 → 建立新版本」以啟用「CRM 待辦」副行事曆同步';
+            : `｜「${res.calendarName || 'CRM 待辦'}」副行事曆同步已就緒（⚠ 更新 v1.1.2 GAS 可啟用殘留事件鏡像清理）`)
+          : '｜⚠ 請複製 v1.1.2 GAS 腳本並「管理部署作業 → 建立新版本」以啟用「CRM 待辦」副行事曆同步';
         testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft font-semibold';
         testMsgEl.textContent = `✓ 連線成功！資料夾「${res.folderName || 'C.C.LIN_房仲作業系統備份'}」${res.hasLive ? '已有雲端資料庫' : '尚未建立雲端檔'}${driveStatus}${snapStatus}${calStatus}。`;
       } else {
@@ -3817,7 +4030,7 @@ function openDataModal() {
     ui.selectedHouseId = db.houses[0]?.id || null;
     ui.selectedCommId = db.communities[0]?.id || null;
     ui.selectedContactId = db.contacts[0]?.id || null;
-    closeModal(); persist('已還原 v1.1.2-beta 示範資料庫'); render();
+    closeModal(); persist('已還原 v1.1.2 示範資料庫'); render();
   };
 }
 
@@ -5291,6 +5504,12 @@ function mergeMasterExcelItems(items, opts) {
     const pNote = cleanPlaceholder(raw.parkingNote);
     const builtDate = cleanPlaceholder(raw.builtDate);
     const zoning = cleanPlaceholder(raw.zoning);
+    const noteFloorMatch = incomingNote.match(/樓層[：:]\s*([^\n]+)/);
+    const noteLayoutMatch = incomingNote.match(/格局[：:]\s*([^\n]+)/);
+    const rawFloorText = cleanPlaceholder(raw.floor) || (noteFloorMatch ? noteFloorMatch[1].trim() : '');
+    const rawLayoutText = cleanPlaceholder(raw.layout) || (noteLayoutMatch ? noteLayoutMatch[1].trim() : '');
+    const parsedFloor = parseMasterFloorInfo(rawFloorText, addressRaw);
+    const parsedRooms = parseMasterRoomsCount(rawLayoutText);
     const commName = cleanCommunityName(raw.communityName) || extractCommunityNameFromText(incomingNote);
     const title = cleanPlaceholder(raw.title) || (addressRaw ? `${district} ${addressRaw}` : `${sheetName}物件 ${extRef}`.trim());
     const isPersonalItem = isPersonalAgentMatch([incomingNote, raw.agent, raw.handler].filter(Boolean).join(' '));
@@ -5503,6 +5722,9 @@ function mergeMasterExcelItems(items, opts) {
         if (!matchedHouse.builtDate && builtDate) { matchedHouse.builtDate = builtDate; changedMeta = true; }
         if (!matchedHouse.zoning && zoning) { matchedHouse.zoning = zoning; changedMeta = true; }
         if (!matchedHouse.parkingNote && pNote) { matchedHouse.parkingNote = pNote; changedMeta = true; }
+        if (toNullableNumber(matchedHouse.rooms) === null && parsedRooms !== null) { matchedHouse.rooms = parsedRooms; changedMeta = true; }
+        if (toNullableNumber(matchedHouse.floor) === null && parsedFloor.floor !== null) { matchedHouse.floor = parsedFloor.floor; changedMeta = true; }
+        if (toNullableNumber(matchedHouse.floorTotal) === null && parsedFloor.floorTotal !== null) { matchedHouse.floorTotal = parsedFloor.floorTotal; changedMeta = true; }
         if (changedMeta) matchedHouse.updatedAt = now;
       }
 
@@ -5557,13 +5779,18 @@ function mergeMasterExcelItems(items, opts) {
     let houseId = '';
     if (matchedHouse) {
       houseId = matchedHouse.id;
+      let houseTouched = false;
       if (!matchedHouse.communityId) {
         const cid = resolveCommunityForHouse(commName, city || matchedHouse.city, district || matchedHouse.district, addressRaw || matchedHouse.addressRaw, matchedHouse.id);
         if (cid) {
           matchedHouse.communityId = cid;
-          matchedHouse.updatedAt = now;
+          houseTouched = true;
         }
       }
+      if (toNullableNumber(matchedHouse.rooms) === null && parsedRooms !== null) { matchedHouse.rooms = parsedRooms; houseTouched = true; }
+      if (toNullableNumber(matchedHouse.floor) === null && parsedFloor.floor !== null) { matchedHouse.floor = parsedFloor.floor; houseTouched = true; }
+      if (toNullableNumber(matchedHouse.floorTotal) === null && parsedFloor.floorTotal !== null) { matchedHouse.floorTotal = parsedFloor.floorTotal; houseTouched = true; }
+      if (houseTouched) matchedHouse.updatedAt = now;
       stats.reusedHouses++;
     } else {
       const linkedCommId = resolveCommunityForHouse(commName, city, district, addressRaw, '');
@@ -5579,6 +5806,10 @@ function mergeMasterExcelItems(items, opts) {
         communityId: linkedCommId,
         title,
         buildingType: bType,
+        rooms: parsedRooms,
+        floor: parsedFloor.floor,
+        floorTotal: parsedFloor.floorTotal,
+        hasElevator: '',
         pingMain: Number(raw.pingMain) || 0,
         pingSub: 0,
         pingTotal: Number(raw.pingTotal) || 0,
@@ -6359,7 +6590,7 @@ function openReportShareModal(r, onBackToReport) {
         } else {
           shareSourceMode = 'local';
           sharesList = localItems;
-          statusBanner = '雲端腳本尚未升級至 v1.0.20，目前改以本機簡報連結模式運作（升級 Code.gs 後即可跨裝置開會投影）。';
+          statusBanner = '雲端腳本尚未升級至 v1.1.2，目前改以本機簡報連結模式運作（升級 Code.gs 後即可跨裝置開會投影）。';
         }
       } catch {
         shareSourceMode = 'local';
