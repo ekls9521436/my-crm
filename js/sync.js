@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.4 — 核心資料/工具、雲端同步、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步與簡報分享設定
+// C.C.LIN.房仲作業系統 v1.1.5 — 核心資料/工具、雲端同步、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步與簡報分享設定
 
 const STORAGE_KEY = 'zhongshan_crm_v1_frozen';
 const CLOUD_CFG_KEY = 'cclin_crm_cloud_cfg_v1';
@@ -1069,7 +1069,7 @@ let ui = {
   houseShowCompany: false,
   commShowGeneral: false,
   searchSales: '台北',
-  searchDev: '台北',
+  searchDev: '',
   searchDevHouse: '',
   searchComm: '',
   searchRel: '',
@@ -1167,7 +1167,7 @@ function updateSaveStatusUI() {
 function buildGasScript(tokenSample) {
   const safeTok = String(tokenSample || '請換成你的專屬隨機密鑰_例如_CCLIN2026xyz').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
       return `// =========================================================================
-// C.C.LIN.房仲作業系統 v1.1.4 — Google 硬碟雲端資料庫＋總表同步＋永久鎖檔快照＋CRM 副行事曆（含鏡像清理）＋簡報分享 (Code.gs)
+// C.C.LIN.房仲作業系統 v1.1.5 — Google 硬碟雲端資料庫＋總表同步＋永久鎖檔快照＋CRM 副行事曆（含鏡像清理）＋簡報分享 (Code.gs)
 // 1. 必開服務：Apps Script 左側「服務 +」→ 新增「Drive API」（v2 或 v3 皆相容）
 // 2. 升級部署步驟：覆蓋貼上本腳本 → Ctrl+S 存檔 → 部署 → 管理部署作業 → 編輯
 //    → 版本選「建立新版本」→ 部署（網址不變！首次啟用行事曆同步時請允許 Google 日曆授權）
@@ -1286,8 +1286,8 @@ function doGet(e) {
   }
   return jsonOut_({
     ok: true,
-    service: 'C.C.LIN CRM Drive & Calendar Sync v1.1.4',
-    version: '1.1.4',
+    service: 'C.C.LIN CRM Drive & Calendar Sync v1.1.5',
+    version: '1.1.5',
     supportsLockedBackups: true,
     supportsCalendarSync: true,
     supportsFullCalendarSync: true,
@@ -1962,7 +1962,7 @@ function doPost(e) {
       const live = findFile_(folder, LIVE_FILE_NAME);
       return jsonOut_({
         ok: true,
-        version: '1.1.4',
+        version: '1.1.5',
         supportsLockedBackups: true,
         supportsCalendarSync: true,
         supportsFullCalendarSync: true,
@@ -3817,20 +3817,20 @@ function openDataModal() {
 
         <!-- Collapsible Setup Guide + Copyable GAS Code -->
         <details class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 text-xs">
-          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">📖 GAS 設定與 v1.1.4 升級教學（CRM 待辦副行事曆＋簡報分享連結＋鎖檔快照）</summary>
+          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">📖 GAS 設定與 v1.1.5 升級教學（CRM 待辦副行事曆＋簡報分享連結＋鎖檔快照）</summary>
           <div class="mt-2.5 space-y-2 text-[var(--muted-foreground)] leading-relaxed">
             <div class="p-2.5 rounded-lg tint-warning border border-warning-soft text-[var(--foreground)]">
-              <b>⚠ v1.1.4 升級提醒：</b>啟用跨裝置「📽 簡報分享連結」與獨立「📆 CRM 待辦」副行事曆自動同步，請<b>重新複製下方最新版 <code>Code.gs</code></b>，並在 Apps Script 執行「<b>部署 → 管理部署作業 → 建立新版本</b>」（原本網址不變，無需重填；若已部署 v1.1.2 以上版本則完全相容免重貼）。
+              <b>⚠ v1.1.5 升級提醒：</b>啟用跨裝置「📽 簡報分享連結」與獨立「📆 CRM 待辦」副行事曆自動同步，請<b>重新複製下方最新版 <code>Code.gs</code></b>，並在 Apps Script 執行「<b>部署 → 管理部署作業 → 建立新版本</b>」（原本網址不變，無需重填；若已部署 v1.1.2 以上版本則完全相容免重貼）。
             </div>
             <ol class="list-decimal pl-4 space-y-1">
               <li>打開 <a href="https://script.google.com/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] font-semibold underline">script.google.com</a>（登入你的 Google 帳號）→ 進入既有專案（或點「新專案」）。</li>
               <li><b>確認服務（總表同步專用）</b>：左側選單「<b>服務 +</b>」已新增「<b>Drive API</b>」（v2 或 v3 皆可）。</li>
-              <li>清空 <code>Code.gs</code>，按下方「<b>📋 一鍵複製 GAS 腳本 v1.1.4</b>」貼上並按 <code>Ctrl+S</code> 存檔（已自動帶入你的密鑰）。</li>
+              <li>清空 <code>Code.gs</code>，按下方「<b>📋 一鍵複製 GAS 腳本 v1.1.5</b>」貼上並按 <code>Ctrl+S</code> 存檔（已自動帶入你的密鑰）。</li>
               <li>點右上「<b>部署 → 管理部署作業 → 點鉛筆編輯 → 版本選「建立新版本」→ 部署</b>」（首次啟用日曆會跳出 Google 日曆授權確認，請點允許）。</li>
               <li>回到上方按「<b>儲存並測試</b>」，看到 <code>CRM 待辦副行事曆同步已就緒 ✓</code> 即可使用！</li>
             </ol>
             <div class="flex justify-end">
-              <button type="button" id="btn-copy-gas" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">📋 一鍵複製 GAS 腳本 v1.1.4（自動帶入密鑰）</button>
+              <button type="button" id="btn-copy-gas" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">📋 一鍵複製 GAS 腳本 v1.1.5（自動帶入密鑰）</button>
             </div>
             <pre id="gas-code-preview" class="text-[11px] bg-[var(--background)] border border-[var(--border)] rounded-lg p-2.5 overflow-x-auto max-h-44 whitespace-pre"></pre>
           </div>
@@ -3857,7 +3857,7 @@ function openDataModal() {
           <button id="btn-clear-all" class="px-2.5 py-1 text-xs font-bold btn-danger-outline">清空全部資料</button>
         </div>
         <div class="flex justify-between items-center">
-          <span class="text-xs text-[var(--muted-foreground)]">重置為 v1.1.4 示範資料庫</span>
+          <span class="text-xs text-[var(--muted-foreground)]">重置為 v1.1.5 示範資料庫</span>
           <button id="btn-reset" class="text-xs font-semibold text-[var(--primary)] hover:underline">還原預設範例</button>
         </div>
         <div class="pt-2 border-t border-[var(--card-border)] flex justify-between items-center gap-2">
@@ -3909,7 +3909,7 @@ function openDataModal() {
         testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦至「CRM 待辦」副行事曆，並鏡像清理 ${fs.deleted || 0} 筆已不存在於 CRM 的殘留事件（未指定時間預設排於當天 21:00–21:30）。`;
       } else if (fs.unsupported) {
         testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft';
-        testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦；但雲端 GAS 尚未支援 fullSyncCalendar 鏡像清理，請複製下方 v1.1.4 GAS 腳本並「管理部署作業 → 建立新版本」重新部署。`;
+        testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦；但雲端 GAS 尚未支援 fullSyncCalendar 鏡像清理，請複製下方 v1.1.5 GAS 腳本並「管理部署作業 → 建立新版本」重新部署。`;
       } else {
         testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft';
         testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦，但鏡像清理未完成（${fs.error || '請確認 GAS 版本與授權'}）。`;
@@ -3917,7 +3917,7 @@ function openDataModal() {
       render();
     } else {
       testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft';
-      testMsgEl.textContent = `同步完成：成功 ${res.synced} 筆、失敗 ${res.failed} 筆${fs.ok ? `、清理殘留 ${fs.deleted || 0} 筆` : ''}（請確認 GAS 已升級為 v1.1.4 並授權日曆權限）。`;
+      testMsgEl.textContent = `同步完成：成功 ${res.synced} 筆、失敗 ${res.failed} 筆${fs.ok ? `、清理殘留 ${fs.deleted || 0} 筆` : ''}（請確認 GAS 已升級為 v1.1.5 並授權日曆權限）。`;
       render();
     }
   };
@@ -3933,7 +3933,7 @@ function openDataModal() {
   document.getElementById('btn-copy-gas').onclick = () => {
     const scriptText = buildGasScript(tokEl.value.trim());
     navigator.clipboard?.writeText(scriptText).catch(() => {});
-    showToast('已複製 Google Apps Script v1.1.4 腳本（含你的密鑰）');
+    showToast('已複製 Google Apps Script v1.1.5 腳本（含你的密鑰）');
   };
   document.getElementById('btn-cloud-save-test').onclick = async () => {
     syncCfgFromInputs();
@@ -3957,8 +3957,8 @@ function openDataModal() {
         const calStatus = res.supportsCalendarSync
           ? (res.supportsFullCalendarSync
             ? `｜「${res.calendarName || 'CRM 待辦'}」副行事曆同步＋鏡像清理已就緒 ✓`
-            : `｜「${res.calendarName || 'CRM 待辦'}」副行事曆同步已就緒（⚠ 更新 v1.1.4 GAS 可啟用殘留事件鏡像清理）`)
-          : '｜⚠ 請複製 v1.1.4 GAS 腳本並「管理部署作業 → 建立新版本」以啟用「CRM 待辦」副行事曆同步';
+            : `｜「${res.calendarName || 'CRM 待辦'}」副行事曆同步已就緒（⚠ 更新 v1.1.5 GAS 可啟用殘留事件鏡像清理）`)
+          : '｜⚠ 請複製 v1.1.5 GAS 腳本並「管理部署作業 → 建立新版本」以啟用「CRM 待辦」副行事曆同步';
         testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft font-semibold';
         testMsgEl.textContent = `✓ 連線成功！資料夾「${res.folderName || 'C.C.LIN_房仲作業系統備份'}」${res.hasLive ? '已有雲端資料庫' : '尚未建立雲端檔'}${driveStatus}${snapStatus}${calStatus}。`;
       } else {
@@ -4036,7 +4036,7 @@ function openDataModal() {
     ui.selectedHouseId = db.houses[0]?.id || null;
     ui.selectedCommId = db.communities[0]?.id || null;
     ui.selectedContactId = db.contacts[0]?.id || null;
-    closeModal(); persist('已還原 v1.1.4 示範資料庫'); render();
+    closeModal(); persist('已還原 v1.1.5 示範資料庫'); render();
   };
   const lockBtn = document.getElementById('btn-lock-device');
   if (lockBtn) {
@@ -6625,7 +6625,7 @@ function openReportShareModal(r, onBackToReport) {
         } else {
           shareSourceMode = 'local';
           sharesList = localItems;
-          statusBanner = '雲端腳本尚未升級至 v1.1.4，目前改以本機簡報連結模式運作（升級 Code.gs 後即可跨裝置開會投影）。';
+          statusBanner = '雲端腳本尚未升級至 v1.1.5，目前改以本機簡報連結模式運作（升級 Code.gs 後即可跨裝置開會投影）。';
         }
       } catch {
         shareSourceMode = 'local';

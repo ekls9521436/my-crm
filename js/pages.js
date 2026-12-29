@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.4 — 核心分頁（銷售、開發／經營／市調唯讀沙盒、關係）、各類業務 Modal 與主畫面事件綁定
+// C.C.LIN.房仲作業系統 v1.1.5 — 核心分頁（銷售、開發／經營／市調唯讀沙盒、關係）、各類業務 Modal 與主畫面事件綁定
 
 // =========================================================================
 // 8. Render: 2. 銷售 (配對 / 庫存房源 Listing；買方需求統一由「4. 關係」維護)
@@ -667,18 +667,6 @@ function createDefaultMarketSandboxInputs() {
       age: '22',
       buildingType: '電梯大樓',
     },
-    demand: {
-      district: '中山區',
-      roadKeywords: '南京東路, 松江路',
-      budgetMin: '1800',
-      budgetMax: '2600',
-      roomsMin: '2',
-      roomsMax: '3',
-      sizeMin: '20',
-      sizeMax: '32',
-      maxAge: '25',
-      buildingType: '電梯大樓',
-    },
   };
 }
 
@@ -691,20 +679,13 @@ const marketSandbox = {
   selectedTaipeiDist: '中山區', // '台北全區' | 台北 12 區
   selectedNtpcDist: '新北全區', // '新北全區' | 新北 29 區
   selectedCity: '全台',         // '全台' | 台灣 22 縣市
-  calcTab: 'prop', // 'prop' | 'demand' | 'sandbox'
-  sandboxSub: 'prop', // 'prop' | 'demand' (模擬物件／模擬客需)
+  calcTab: 'prop', // 'prop' | 'analysis'
   selectedPropRef: '', // 'listing:<id>' | 'dev:<id>'
-  selectedDemandId: '',
   propSearch: '台北',
   propSourceFilter: '全部', // '全部' | '庫存房源' | '開發物件'
   propOnlyHasMarket: false,
   propSort: 'default', // 'default' | 'score_desc' | 'score_asc'
   propListScrollTop: 0,
-  demandSearch: '台北',
-  demandSourceFilter: '全部', // '全部' | '自客' | '同業配合'
-  demandOnlyHasMarket: false,
-  demandSort: 'default', // 'default' | 'score_desc' | 'score_asc'
-  demandListScrollTop: 0,
   ...createDefaultMarketSandboxInputs(),
 };
 
@@ -733,8 +714,26 @@ function getAvailableBuildingTypesForSummary(distData) {
 function captureMarketListScroll() {
   const pl = document.getElementById('market-prop-list');
   if (pl) marketSandbox.propListScrollTop = pl.scrollTop;
-  const dl = document.getElementById('market-demand-list');
-  if (dl) marketSandbox.demandListScrollTop = dl.scrollTop;
+}
+
+function formatMarketRefWindowLabel(data) {
+  if (!data || typeof data !== 'object') return '';
+  const explicit = String(data.dataPeriod || data.refPeriod || data.sourcePeriod || '').trim();
+  if (explicit) return explicit;
+  const m = Number(data.windowMonths);
+  if (!Number.isFinite(m) || m <= 0) return '';
+  const up = String(data.updatedAt || '').trim();
+  const match = up.match(/^(\d{4})-(\d{2})/);
+  if (match) {
+    const endY = Number(match[1]);
+    const endM = Number(match[2]);
+    const startDate = new Date(endY, endM - 1 - m, 1);
+    const sY = startDate.getFullYear();
+    const sM = String(startDate.getMonth() + 1).padStart(2, '0');
+    const eM = String(endM).padStart(2, '0');
+    return `近 ${m} 個月（${sY}/${sM}–${endY}/${eM}）`;
+  }
+  return `近 ${m} 個月`;
 }
 
 function getNormalizedCitiesMap(marketData) {
@@ -1043,47 +1042,13 @@ function buildSandboxPropTarget() {
   };
 }
 
-function buildSandboxDemandTarget() {
-  return {
-    district: String(marketSandbox.demand.district || '').trim(),
-    roadKeywords: String(marketSandbox.demand.roadKeywords || '').trim(),
-    budgetMin: toNullableNumber(marketSandbox.demand.budgetMin),
-    budgetMax: toNullableNumber(marketSandbox.demand.budgetMax),
-    roomsMin: toNullableNumber(marketSandbox.demand.roomsMin),
-    roomsMax: toNullableNumber(marketSandbox.demand.roomsMax),
-    sizeMin: toNullableNumber(marketSandbox.demand.sizeMin),
-    sizeMax: toNullableNumber(marketSandbox.demand.sizeMax),
-    maxAge: toNullableNumber(marketSandbox.demand.maxAge),
-    buildingType: String(marketSandbox.demand.buildingType || '').trim(),
-  };
-}
-
-function validateMarketSandboxInput(target, mode = 'prop') {
+function validateMarketSandboxInput(target) {
   const errors = [];
   if (!target) return errors;
-  if (mode === 'prop') {
-    if (target.price !== null && target.price <= 0) errors.push('總價須大於 0 萬');
-    if (target.size !== null && (target.size <= 0 || target.size > 5000)) errors.push('權狀坪數須介於 0.1–5000 坪');
-    if (target.rooms !== null && (target.rooms < 0 || target.rooms > 50)) errors.push('房數須介於 0–50 房');
-    if (target.age !== null && (target.age < 0 || target.age > 120)) errors.push('屋齡須介於 0–120 年');
-  } else {
-    if (target.budgetMin !== null && target.budgetMin <= 0) errors.push('預算下限須大於 0 萬');
-    if (target.budgetMax !== null && target.budgetMax <= 0) errors.push('預算上限須大於 0 萬');
-    if (target.budgetMin !== null && target.budgetMax !== null && target.budgetMin > target.budgetMax) {
-      errors.push('預算下限不可大於預算上限');
-    }
-    if (target.sizeMin !== null && (target.sizeMin <= 0 || target.sizeMin > 5000)) errors.push('坪數（最小）須介於 0.1–5000 坪');
-    if (target.sizeMax !== null && (target.sizeMax <= 0 || target.sizeMax > 5000)) errors.push('坪數（最大）須介於 0.1–5000 坪');
-    if (target.sizeMin !== null && target.sizeMax !== null && target.sizeMin > target.sizeMax) {
-      errors.push('最小坪數不可大於最大坪數');
-    }
-    if (target.roomsMin !== null && (target.roomsMin < 0 || target.roomsMin > 50)) errors.push('房數（最少）須介於 0–50 房');
-    if (target.roomsMax !== null && (target.roomsMax < 0 || target.roomsMax > 50)) errors.push('房數（最多）須介於 0–50 房');
-    if (target.roomsMin !== null && target.roomsMax !== null && target.roomsMin > target.roomsMax) {
-      errors.push('最少房數不可大於最多房數');
-    }
-    if (target.maxAge !== null && (target.maxAge < 0 || target.maxAge > 120)) errors.push('最大屋齡須介於 0–120 年');
-  }
+  if (target.price !== null && target.price <= 0) errors.push('總價須大於 0 萬');
+  if (target.size !== null && (target.size <= 0 || target.size > 5000)) errors.push('權狀坪數須介於 0.1–5000 坪');
+  if (target.rooms !== null && (target.rooms < 0 || target.rooms > 50)) errors.push('房數須介於 0–50 房');
+  if (target.age !== null && (target.age < 0 || target.age > 120)) errors.push('屋齡須介於 0–120 年');
   return errors;
 }
 
@@ -1094,7 +1059,6 @@ function applyCurrentBoardHotPreset() {
   const summary = view.summary;
   if (!summary) return { ok: false, message: `目前看板「${view.title}」尚無實價資料可帶入` };
 
-  // 決定對照行政區（若目前在雙北單區則直接帶入；否則找同範圍內樣本最多且有行情的雙北區）
   let targetDist = '';
   if ((view.scope === 'taipei' && MARKET_TAIPEI_SET.has(view.selected))
     || (view.scope === 'ntpc' && MARKET_NTPC_SET.has(view.selected))) {
@@ -1113,60 +1077,38 @@ function applyCurrentBoardHotPreset() {
   const topSize = pickTop(summary.popularSizeRanges);
   const topPrice = pickTop(summary.popularPriceRanges);
 
-  // 依最熱門坪數帶換算模擬物件代表坪數與客需區間
   let sizeVal = '25';
-  let sizeMin = '15';
-  let sizeMax = '35';
   if (topSize) {
     const sMin = toNullableNumber(topSize.min);
     const sMax = toNullableNumber(topSize.max);
     if (sMin !== null && sMin > 0 && sMax !== null && sMax > sMin) {
       sizeVal = String(Math.round((sMin + sMax) / 2));
-      sizeMin = String(sMin);
-      sizeMax = String(sMax);
     } else if (sMax !== null && sMax > 0) {
       sizeVal = String(Math.max(8, Math.round(sMax * 0.75)));
-      sizeMin = '';
-      sizeMax = String(sMax);
     } else if (sMin !== null && sMin > 0) {
       sizeVal = String(Math.round(sMin + 8));
-      sizeMin = String(sMin);
-      sizeMax = '';
     }
   }
 
   const numSize = Number(sizeVal) || 25;
   const estRooms = numSize < 16 ? '1' : numSize < 28 ? '2' : numSize < 45 ? '3' : '4';
 
-  // 優先依該區最熱門建物類型的參考均價 × 熱門坪數帶中點估算合理總價，無均價時再退回熱門總價帶
   const refAvgUnit = toNullableNumber(summary.avgUnitPrice?.[topType]);
   let priceVal = '2000';
-  let budgetMin = '1500';
-  let budgetMax = '2500';
   if (topPrice) {
     const pMin = toNullableNumber(topPrice.min);
     const pMax = toNullableNumber(topPrice.max);
     if (pMin !== null && pMin > 0 && pMax !== null && pMax > pMin) {
       priceVal = String(Math.round((pMin + pMax) / 2));
-      budgetMin = String(pMin);
-      budgetMax = String(pMax);
     } else if (pMax !== null && pMax > 0) {
       priceVal = String(Math.max(500, Math.round(pMax * 0.8)));
-      budgetMin = '';
-      budgetMax = String(pMax);
     } else if (pMin !== null && pMin > 0) {
       priceVal = String(Math.round(pMin + 600));
-      budgetMin = String(pMin);
-      budgetMax = '';
     }
   }
   if (refAvgUnit !== null && refAvgUnit > 0) {
     const estTotal = Math.max(100, Math.round((numSize * refAvgUnit) / 10) * 10);
     priceVal = String(estTotal);
-    if (!topPrice) {
-      budgetMin = String(Math.max(100, Math.round((estTotal * 0.85) / 10) * 10));
-      budgetMax = String(Math.round((estTotal * 1.15) / 10) * 10);
-    }
   }
 
   marketSandbox.prop = {
@@ -1176,18 +1118,6 @@ function applyCurrentBoardHotPreset() {
     rooms: estRooms,
     size: sizeVal,
     age: '18',
-    buildingType: topType,
-  };
-  marketSandbox.demand = {
-    district: targetDist,
-    roadKeywords: '',
-    budgetMin,
-    budgetMax,
-    roomsMin: estRooms,
-    roomsMax: String(Math.min(5, Number(estRooms) + 1)),
-    sizeMin,
-    sizeMax,
-    maxAge: '25',
     buildingType: topType,
   };
 
@@ -1200,7 +1130,7 @@ function applyCurrentBoardHotPreset() {
 
 function calcMarketFitWithGuard(target, mode = 'prop', opts = {}) {
   if (opts.validate) {
-    const errors = validateMarketSandboxInput(target, mode);
+    const errors = validateMarketSandboxInput(target);
     if (errors.length > 0) {
       return { state: 'invalid', score: null, errors, matchedDistrict: '', availableDistricts: [] };
     }
@@ -1215,31 +1145,6 @@ function calcMarketFitWithGuard(target, mode = 'prop', opts = {}) {
   }
   const availableDistricts = getAvailableMarketDistrictNames(marketData);
 
-  if (mode === 'demand') {
-    const candidates = Array.isArray(target.districts) && target.districts.length
-      ? target.districts
-      : (target.district ? [target.district] : []);
-    const hit = candidates.map((d) => resolveMarketDistrictData(d, marketData)).find(Boolean) || null;
-    if (!hit) {
-      return {
-        state: 'no_market',
-        score: null,
-        matchedDistrict: '',
-        missingLabel: candidates.filter(Boolean).join('、') || '未指定行政區',
-        availableDistricts,
-      };
-    }
-    const effectiveTarget = { ...target, district: hit.key };
-    const score = engine.calcMarketFitScore(effectiveTarget, marketData);
-    return {
-      state: 'ready',
-      score,
-      matchedDistrict: `${hit.data.city || ''}${hit.data.district || hit.key}`,
-      availableDistricts,
-    };
-  }
-
-  // mode === 'prop'
   const hit = resolveMarketDistrictData(target.district, marketData);
   if (!hit) {
     return {
@@ -1258,6 +1163,219 @@ function calcMarketFitWithGuard(target, mode = 'prop', opts = {}) {
     matchedDistrict: `${hit.data.city || ''}${hit.data.district || hit.key}`,
     availableDistricts,
   };
+}
+
+function findMatchedBandRow(rows, val) {
+  if (!Array.isArray(rows) || val === null || !Number.isFinite(val)) return null;
+  const sorted = rows
+    .filter((x) => (Number(x?.ratio) || 0) > 0)
+    .sort((a, b) => (Number(b.ratio) || 0) - (Number(a.ratio) || 0));
+  for (let i = 0; i < sorted.length; i += 1) {
+    const row = sorted[i];
+    const minV = toNullableNumber(row.min);
+    const maxV = toNullableNumber(row.max);
+    const okMin = minV === null ? true : val >= minV;
+    const okMax = maxV === null ? true : val < maxV;
+    if (okMin && okMax) return { row, rank: i + 1, total: sorted.length, topRow: sorted[0] || null };
+  }
+  // 邊界值 fallback（若正好等於最後區間上界）
+  for (let i = 0; i < sorted.length; i += 1) {
+    const row = sorted[i];
+    const minV = toNullableNumber(row.min);
+    const maxV = toNullableNumber(row.max);
+    const okMin = minV === null ? true : val >= minV;
+    const okMax = maxV === null ? true : val <= maxV;
+    if (okMin && okMax) return { row, rank: i + 1, total: sorted.length, topRow: sorted[0] || null };
+  }
+  return null;
+}
+
+function buildHighAgeNoticeText(age) {
+  if (age === null || !Number.isFinite(age) || age < 35) return '';
+  if (age >= 40) {
+    return `高屋齡（約 ${age} 年）：多數銀行鑑價與貸款成數／年限較保守，建議帶看前先提醒買方自備款、銀行初估與水電管線／基礎翻修預算。`;
+  }
+  return `中高屋齡（約 ${age} 年）：接近銀行貸款年限分水嶺，議價與估貸時建議提前確認貸款成數與屋況整修成本。`;
+}
+
+function renderHighAgePracticalTip(age) {
+  const text = buildHighAgeNoticeText(age);
+  if (!text) return '';
+  return `
+    <div class="p-3 rounded-xl tint-warning border border-warning-soft text-xs leading-relaxed">
+      <span class="font-bold">🏚 屋齡實務提醒：</span>${esc(text)}
+    </div>
+  `;
+}
+
+function renderMarketAnalysisReport(target, marketData) {
+  const errors = validateMarketSandboxInput(target);
+  if (errors.length > 0) {
+    return `
+      <div class="tint-error border border-error-soft rounded-2xl p-3.5 space-y-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-bold text-[var(--foreground)]">市場分析</span>
+          <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-[var(--error)] text-white shrink-0">數值有誤</span>
+        </div>
+        <div class="text-xs font-bold text-[var(--error)]">請先修正輸入條件後再產生分析：</div>
+        <div class="text-[11px] text-[var(--foreground)] leading-relaxed space-y-0.5">
+          ${errors.map((e) => `<div>・${esc(e)}</div>`).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  if (!marketData || !marketData.districts) {
+    return `
+      <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)]">
+        行情數據載入中，載入完成後將自動顯示分析。
+      </div>
+    `;
+  }
+
+  const distHit = resolveMarketDistrictData(target.district, marketData);
+  if (!distHit) {
+    const avail = getAvailableMarketDistrictNames(marketData);
+    return `
+      <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-bold text-[var(--foreground)]">暫無「${esc(target.district || '未填行政區')}」實價統計</span>
+          <span class="px-2 py-0.5 rounded-full text-[11px] font-bold tint-muted">無對照資料</span>
+        </div>
+        ${avail.length ? `<div class="text-[11px] text-[var(--muted-foreground)]">目前收錄區域：${esc(avail.slice(0, 8).join('、'))}${avail.length > 8 ? ` 等 ${avail.length} 區` : ''}</div>` : ''}
+      </div>
+    `;
+  }
+
+  const dObj = distHit.data;
+  const distLabel = `${dObj.city || ''}${dObj.district || distHit.key}`;
+  const typeKey = normalizeMarketTypeKey(target.buildingType) || '其他';
+
+  // 1. 產品主力定位（建物類型 + 坪數帶）
+  const sortedTypes = (Array.isArray(dObj.popularTypes) ? dObj.popularTypes : [])
+    .filter((x) => (Number(x?.ratio) || 0) > 0)
+    .sort((a, b) => (Number(b.ratio) || 0) - (Number(a.ratio) || 0));
+  const typeIdx = sortedTypes.findIndex((x) => normalizeMarketTypeKey(x.name) === typeKey || x.name === typeKey);
+  const typeHit = typeIdx >= 0 ? sortedTypes[typeIdx] : null;
+  const topType = sortedTypes[0] || null;
+  const posItems = [];
+  if (typeHit) {
+    const r = Number(typeHit.ratio) || 0;
+    const tier = r >= 35 ? '區域核心主力產品，買方池最深' : r >= 15 ? '區域次主力產品，具穩定客群' : '區域小眾產品，買方較精準但池較淺';
+    posItems.push(`建物類型：<b>${esc(typeHit.name)}</b> 占${esc(distLabel)}成交 <b>${r.toFixed(1)}%</b>（第 ${typeIdx + 1} 名），屬${tier}。`);
+  } else {
+    posItems.push(`建物類型：<b>${esc(typeKey)}</b> 在${esc(distLabel)}近月樣本占比極低${topType ? `（目前區域主力為 ${esc(topType.name)} ${Number(topType.ratio).toFixed(1)}%）` : ''}，去化節奏需預留彈性。`);
+  }
+
+  const sizeMatch = findMatchedBandRow(dObj.popularSizeRanges, target.size);
+  if (target.size !== null) {
+    if (sizeMatch) {
+      const sr = Number(sizeMatch.row.ratio) || 0;
+      const topS = sizeMatch.topRow;
+      const topDiff = topS && topS.range !== sizeMatch.row.range
+        ? `（區內最熱為 ${esc(topS.range)}・${Number(topS.ratio).toFixed(1)}%）`
+        : '（正中區內最熱門坪數帶）';
+      posItems.push(`坪數帶：<b>${target.size} 坪</b>落於「<b>${esc(sizeMatch.row.range)}</b>」，占比 <b>${sr.toFixed(1)}%</b>（第 ${sizeMatch.rank} 名）${topDiff}。`);
+    } else {
+      posItems.push(`坪數帶：<b>${target.size} 坪</b>未落入區域主要成交坪數統計區間。`);
+    }
+  } else {
+    posItems.push('坪數帶：未填寫權狀坪數，暫無法比對坪數帶占比。');
+  }
+  if (target.rooms !== null) {
+    posItems.push(`格局設定：<b>${target.rooms} 房</b>${target.size !== null && target.rooms > 0 ? `（平均每房約 ${(target.size / target.rooms).toFixed(1)} 坪）` : ''}。`);
+  }
+
+  // 2. 價格帶策略（單價落點 + 總價帶流通度）
+  const priceInsight = calcUnitPriceDiffInsight(target.price, target.size, target.district, target.buildingType, marketData);
+  const priceMatch = findMatchedBandRow(dObj.popularPriceRanges, target.price);
+  const priceItems = [];
+  if (priceInsight) {
+    if (priceInsight.refAvg !== null && priceInsight.diffPct !== null) {
+      const sign = priceInsight.diffPct >= 0 ? '+' : '';
+      let strat = '';
+      if (priceInsight.diffPct <= -5) strat = '明顯低於均價，具強烈開價吸引力，可主打性價比快銷。';
+      else if (priceInsight.diffPct <= 5) strat = '貼近區域均價，位於買方心理接受帶內，容易進入議價。';
+      else if (priceInsight.diffPct <= 15) strat = '略高於均價，建議以屋況、樓層、景觀或社區稀缺性支撐開價並預留議價空間。';
+      else strat = '明顯高於同類均價，易拉長銷售期，建議提前準備實價佐證與屋主溝通調價彈性。';
+      priceItems.push(`單價對照：換算 <b>${priceInsight.unitPrice.toFixed(1)} 萬/坪</b> vs. ${esc(typeKey)}均價 <b>${priceInsight.refAvg.toFixed(1)} 萬/坪</b>（<b>${sign}${priceInsight.diffPct.toFixed(1)}%</b>）— ${strat}`);
+      const subBits = [];
+      if (priceInsight.refMedian !== null) subBits.push(`中位數 ${priceInsight.refMedian.toFixed(1)} 萬/坪`);
+      if (priceInsight.p25 !== null && priceInsight.p75 !== null) {
+        const bText = priceInsight.bandStatus === 'below'
+          ? '低於 P25（親民前段）'
+          : priceInsight.bandStatus === 'in'
+            ? '落於 P25–P75 常見成交帶'
+            : '高於 P75（高價帶）';
+        subBits.push(`P25–75：${priceInsight.p25.toFixed(1)}–${priceInsight.p75.toFixed(1)}（${bText}）`);
+      }
+      if (subBits.length) priceItems.push(`區間落點：${subBits.join(' ｜ ')}。`);
+    } else {
+      priceItems.push(`單價對照：換算 <b>${priceInsight.unitPrice.toFixed(1)} 萬/坪</b>，${esc(distLabel)}暫無「${esc(typeKey)}」參考均價。`);
+    }
+  } else {
+    priceItems.push('單價對照：填妥「總價」與「權狀坪數」即可比對區域同類均價、中位數與 P25–P75 落點。');
+  }
+
+  if (target.price !== null) {
+    if (priceMatch) {
+      const pr = Number(priceMatch.row.ratio) || 0;
+      const pTier = pr >= 30 ? '高流通主力總價帶' : pr >= 15 ? '中度流通總價帶' : '高門檻／較低流通總價帶';
+      priceItems.push(`總價帶：<b>${target.price.toLocaleString()} 萬</b>落於「<b>${esc(priceMatch.row.range)}</b>」，占比 <b>${pr.toFixed(1)}%</b>（第 ${priceMatch.rank} 名・${pTier}）。`);
+    }
+  }
+
+  // 3. 實戰變數提醒
+  const riskItems = [];
+  const ageWarn = buildHighAgeNoticeText(target.age);
+  if (ageWarn) {
+    riskItems.push(ageWarn);
+  } else if (target.age === null) {
+    riskItems.push('尚未填寫屋齡，銀行貸款年限與屋況折舊變數尚未納入評估。');
+  }
+  if (priceInsight?.bandStatus === 'above') {
+    riskItems.push('單價已高於區域 P75，銀行鑑價追不上開價的機率較高，帶看時宜先確認買方自備款成數。');
+  }
+  if (typeHit && Number(typeHit.ratio) < 15) {
+    riskItems.push(`${typeHit.name}在${distLabel}屬小眾產品，買方出價通常較保守，建議強化物件亮點與精準客配對。`);
+  }
+  if (sizeMatch && Number(sizeMatch.row.ratio) < 15) {
+    riskItems.push(`「${sizeMatch.row.range}」非區內前段熱門坪數帶，去化週期可能略長於主力坪數。`);
+  }
+  if (target.road) {
+    riskItems.push(`路段「${target.road}」之微區位（捷運距、巷寬、嫌惡設施、社區管理）未反映在行政區均價中，現場勘查與同社區近案實價仍須交叉核對。`);
+  }
+  if (!riskItems.length) {
+    riskItems.push('產品定位與價格帶均落在區域主流區間，實戰重點可放在同社區近半年實價、座向採光、車位與屋況現況比較。');
+  }
+
+  return `
+    <div class="space-y-2.5">
+      <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-bold text-[var(--primary)]">1. 產品主力定位</span>
+          <span class="text-[11px] text-[var(--muted-foreground)]">${esc(distLabel)}（${Number(dObj.sampleCount || 0).toLocaleString()} 筆）</span>
+        </div>
+        <div class="text-xs text-[var(--foreground)] leading-relaxed space-y-1">
+          ${posItems.map((line) => `<div>・${line}</div>`).join('')}
+        </div>
+      </div>
+
+      <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
+        <div class="text-xs font-bold text-[var(--primary)]">2. 價格帶策略</div>
+        <div class="text-xs text-[var(--foreground)] leading-relaxed space-y-1">
+          ${priceItems.map((line) => `<div>・${line}</div>`).join('')}
+        </div>
+      </div>
+
+      <div class="p-3.5 rounded-xl ${ageWarn ? 'tint-warning border-warning-soft' : 'bg-[var(--background)] border-[var(--border)]'} border space-y-1.5">
+        <div class="text-xs font-bold ${ageWarn ? 'text-[var(--foreground)]' : 'text-[var(--primary)]'}">3. 實戰變數提醒</div>
+        <div class="text-xs text-[var(--foreground)] leading-relaxed space-y-1">
+          ${riskItems.map((line) => `<div>・${esc(line)}</div>`).join('')}
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 function getCrmPropertyOptionsForMarket() {
@@ -1344,43 +1462,6 @@ function getCrmPropertyOptionsForMarket() {
   return { listings, devCases, all };
 }
 
-function getCrmDemandOptionsForMarket() {
-  const marketData = marketSandbox.data;
-  return (db.buyerDemands || []).map((d) => {
-    const buyer = getContact(d.buyerContactId);
-    const prefDists = Array.isArray(d.prefDistricts) ? d.prefDistricts : [];
-    const inferredCities = [...new Set(prefDists.map((dist) => inferCityFromDistrict(dist)).filter(Boolean))];
-    const hasMarket = prefDists.some((dist) => Boolean(resolveMarketDistrictData(dist, marketData)));
-    const isExt = Boolean(d.isExternalBuyer);
-    const urg = d.urgency || '中';
-    return {
-      id: d.id,
-      demand: d,
-      buyer,
-      isExternal: isExt,
-      sourceGroup: isExt ? '同業配合' : '自客',
-      buyerName: buyer?.name || '未指派買方',
-      urgency: urg,
-      distsText: prefDists.join('、') || '不限區',
-      typesText: (d.prefTypes || []).join('、') || '不限類型',
-      budgetText: toNullableNumber(d.budgetMax) > 0 ? `≤ ${d.budgetMax} 萬` : '未填預算',
-      hasMarket,
-      searchFields: [
-        buyer?.name,
-        buyer?.alias,
-        ...inferredCities,
-        ...prefDists,
-        d.roadKeywords,
-        ...(d.prefTypes || []),
-        d.budgetMax ? String(d.budgetMax) : '',
-        d.mustHaveNote,
-        isExt ? '同業配合 外部' : '自客 我的客需',
-        `急迫${urg}`,
-      ],
-    };
-  });
-}
-
 async function loadMarketSummary(forceReload = false) {
   if (!forceReload && (marketSandbox.status === 'loading' || marketSandbox.status === 'ready')) {
     return;
@@ -1421,7 +1502,6 @@ function renderDevSubBar(sub) {
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
         ${isMarket ? `
-          <span class="hidden sm:inline-block px-2 py-1 rounded-lg text-[11px] font-bold tint-primary whitespace-nowrap">唯讀沙盒</span>
           <button type="button" data-act="market-reload" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] shrink-0 whitespace-nowrap">↻ 更新行情</button>
         ` : `
           <button type="button" data-act="${sortAct}" class="px-2 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] shrink-0 whitespace-nowrap" title="切換最新／最舊排序">${sortDir === 'asc' ? '↑ 最舊' : '↓ 最新'}</button>
@@ -1450,7 +1530,7 @@ function renderMarketScoreTile(label, subLabel, fitRes) {
   const val = hasVal ? fitRes.score : 0;
 
   if (state === 'invalid') {
-    const errs = Array.isArray(fitRes.errors) ? fitRes.errors : ['請檢查輸入數值是否合理'];
+    const errs = Array.isArray(fitRes.errors) ? fitRes.errors : ['請檢查輸入數值'];
     return `
       <div class="tint-error border border-error-soft rounded-2xl p-3.5 space-y-2">
         <div class="flex items-center justify-between gap-2">
@@ -1459,7 +1539,7 @@ function renderMarketScoreTile(label, subLabel, fitRes) {
         </div>
         <div class="flex items-baseline gap-2">
           <span class="text-2xl sm:text-3xl font-extrabold tabular-nums text-[var(--error)]">—</span>
-          <span class="text-xs font-bold text-[var(--error)]">條件數值不合理，未進行評分</span>
+          <span class="text-xs font-bold text-[var(--error)]">條件數值不合理</span>
         </div>
         <div class="text-[11px] text-[var(--foreground)] leading-relaxed space-y-0.5">
           ${errs.map((e) => `<div>・${esc(e)}</div>`).join('')}
@@ -1470,8 +1550,8 @@ function renderMarketScoreTile(label, subLabel, fitRes) {
 
   if (state === 'no_market') {
     const availText = (fitRes.availableDistricts || []).length
-      ? `目前已有行情：${fitRes.availableDistricts.slice(0, 6).join('、')}${fitRes.availableDistricts.length > 6 ? ` 等 ${fitRes.availableDistricts.length} 區` : ''}`
-      : '目前尚未載入任何區域實價行情';
+      ? `已收錄：${fitRes.availableDistricts.slice(0, 6).join('、')}${fitRes.availableDistricts.length > 6 ? ` 等 ${fitRes.availableDistricts.length} 區` : ''}`
+      : '尚未載入區域行情';
     return `
       <div class="bg-[var(--background)] border border-[var(--border)] rounded-2xl p-3.5 space-y-2">
         <div class="flex items-center justify-between gap-2">
@@ -1523,14 +1603,14 @@ function renderUnitPriceDiffBanner(insight, invalidErrors = null) {
   if (Array.isArray(invalidErrors) && invalidErrors.length > 0) {
     return `
       <div class="p-3 rounded-xl tint-error border border-error-soft text-xs text-[var(--foreground)]">
-        ⚠ 請先修正上方數值錯誤後，系統才會換算單價與對照區域行情。
+        ⚠ 請先修正數值錯誤。
       </div>
     `;
   }
   if (!insight) {
     return `
       <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)]">
-        💡 填妥「總價（萬）」與「權狀坪數」後，將自動換算單價並對照區域同類型均價、中位數與 P25–P75 落點。
+        填妥總價與坪數即可換算單價並對照區域行情。
       </div>
     `;
   }
@@ -1540,10 +1620,10 @@ function renderUnitPriceDiffBanner(insight, invalidErrors = null) {
       <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--foreground)] space-y-1">
         <div class="flex items-center justify-between gap-2">
           <span class="font-bold">💰 換算單價</span>
-          <span class="px-2 py-0.5 rounded-full text-[11px] font-bold tint-muted">暫無行情對照</span>
+          <span class="px-2 py-0.5 rounded-full text-[11px] font-bold tint-muted">暫無對照</span>
         </div>
         <div class="text-[var(--muted-foreground)]">
-          物件換算 <b class="text-[var(--foreground)]">${unitText}</b>（尚無「${esc(insight.distLabel)}・${esc(insight.typeKey)}」參考均價）
+          換算 <b class="text-[var(--foreground)]">${unitText}</b>（尚無 ${esc(insight.distLabel)}${esc(insight.typeKey)}均價）
         </div>
       </div>
     `;
@@ -1556,32 +1636,34 @@ function renderUnitPriceDiffBanner(insight, invalidErrors = null) {
       ? 'tint-primary border-primary-soft text-[var(--foreground)]'
       : 'tint-warning border-warning-soft text-[var(--foreground)]';
   const verdict = insight.diffPct < -1
-    ? `低於均價 ${sign}${insight.diffPct.toFixed(1)}%（具價格優勢）`
+    ? '具價格優勢'
     : insight.diffPct <= 5
-      ? `貼近均價 ${sign}${insight.diffPct.toFixed(1)}%（行情帶內）`
-      : `高於均價 ${sign}${insight.diffPct.toFixed(1)}%（${absPct >= 15 ? '明顯偏高，留意議價空間' : '略高於行情'}）`;
+      ? '落於行情帶內'
+      : absPct >= 15
+        ? '明顯高於行情，留意議價空間'
+        : '略高於行情';
 
   const extraParts = [];
   if (insight.refMedian !== null) {
-    extraParts.push(`中位數 <b>${insight.refMedian.toFixed(1)} 萬/坪</b>`);
+    extraParts.push(`中位數 <b>${insight.refMedian.toFixed(1)}</b>`);
   }
   if (insight.p25 !== null && insight.p75 !== null) {
     const bandLabel = insight.bandStatus === 'below'
-      ? '低於 P25（前 25% 親民帶）'
+      ? '低於 P25'
       : insight.bandStatus === 'in'
-        ? '落於 P25–P75（常見成交帶）'
-        : '高於 P75（高價帶，留意議價）';
-    extraParts.push(`P25–P75：<b>${insight.p25.toFixed(1)}–${insight.p75.toFixed(1)}</b>（${bandLabel}）`);
+        ? '常見成交帶'
+        : '高於 P75';
+    extraParts.push(`P25–75：<b>${insight.p25.toFixed(1)}–${insight.p75.toFixed(1)}</b>（${bandLabel}）`);
   }
 
   return `
     <div class="p-3 rounded-xl border text-xs space-y-1.5 ${toneCls}">
       <div class="flex flex-wrap items-center justify-between gap-1.5">
-        <span class="font-bold">💰 換算單價 vs. 區域同類均價</span>
+        <span class="font-bold">💰 單價 vs. 區域同類均價</span>
         <span class="font-extrabold tabular-nums">${sign}${insight.diffPct.toFixed(1)}%</span>
       </div>
       <div class="leading-relaxed">
-        物件換算 <b>${unitText}</b> vs. ${esc(insight.distLabel)}${esc(insight.typeKey)}均價 <b>${insight.refAvg.toFixed(1)} 萬/坪</b> → <b>${verdict}</b>
+        <b>${unitText}</b> vs. ${esc(insight.distLabel)}${esc(insight.typeKey)} <b>${insight.refAvg.toFixed(1)} 萬/坪</b>・<b>${verdict}</b>
       </div>
       ${extraParts.length ? `
         <div class="pt-1 border-t border-black/10 text-[11px] leading-relaxed opacity-90">
@@ -1594,7 +1676,7 @@ function renderUnitPriceDiffBanner(insight, invalidErrors = null) {
 
 function renderMarketBarCard(title, rows, labelKey) {
   if (!Array.isArray(rows) || rows.length === 0) return '';
-  // v1.1.4：僅顯示有實際成交占比（ratio > 0）的項目，不呈現 0% 空白列
+  // v1.1.5：過濾 ratio > 0 並移除排名 # 字號
   const sorted = rows
     .filter((x) => (Number(x?.ratio) || 0) > 0)
     .sort((a, b) => (Number(b.ratio) || 0) - (Number(a.ratio) || 0));
@@ -1612,7 +1694,7 @@ function renderMarketBarCard(title, rows, labelKey) {
           return `
             <div class="space-y-1">
               <div class="flex items-center justify-between text-xs">
-                <span class="font-semibold text-[var(--foreground)]"><span class="inline-block w-5 text-[var(--muted-foreground)] tabular-nums">#${idx + 1}</span>${esc(lbl)}</span>
+                <span class="font-semibold text-[var(--foreground)]"><span class="inline-block w-4 text-[var(--muted-foreground)] tabular-nums">${idx + 1}.</span>${esc(lbl)}</span>
                 <span class="font-bold tabular-nums text-[var(--foreground)]">${ratio.toFixed(1)}%</span>
               </div>
               <div class="w-full h-2 rounded-full bg-[var(--card)] border border-[var(--card-border)] overflow-hidden">
@@ -1629,7 +1711,6 @@ function renderMarketBarCard(title, rows, labelKey) {
 function renderMarketExtMetrics(distData) {
   if (!distData) return '';
   const pills = [];
-  // 僅當 medianUnitPrice 為單一純數值（非各建物類型物件）或有額外 uRange 時顯示，避免與單價卡片重複
   const scalarMedian = (typeof distData.medianUnitPrice === 'number' || typeof distData.medianUnitPrice === 'string')
     ? toNullableNumber(distData.medianUnitPrice)
     : toNullableNumber(distData.unitPriceMedian);
@@ -1674,13 +1755,37 @@ function renderMarketExtMetrics(distData) {
   `;
 }
 
+function renderMarketPropCompositeSummary(target, marketData) {
+  const distHit = resolveMarketDistrictData(target?.district, marketData);
+  if (!distHit || !target) return '';
+  const dObj = distHit.data;
+  const typeKey = normalizeMarketTypeKey(target.buildingType) || '其他';
+  const sortedTypes = (Array.isArray(dObj.popularTypes) ? dObj.popularTypes : [])
+    .filter((x) => (Number(x?.ratio) || 0) > 0)
+    .sort((a, b) => (Number(b.ratio) || 0) - (Number(a.ratio) || 0));
+  const typeHit = sortedTypes.find((x) => normalizeMarketTypeKey(x.name) === typeKey || x.name === typeKey);
+  const sizeMatch = findMatchedBandRow(dObj.popularSizeRanges, target.size);
+  const priceMatch = findMatchedBandRow(dObj.popularPriceRanges, target.price);
+
+  const dims = [];
+  if (typeHit) dims.push(`類型「${typeHit.name}」占比 ${Number(typeHit.ratio).toFixed(1)}%`);
+  if (sizeMatch) dims.push(`坪數「${sizeMatch.row.range}」占比 ${Number(sizeMatch.row.ratio).toFixed(1)}%`);
+  if (priceMatch) dims.push(`總價「${priceMatch.row.range}」占比 ${Number(priceMatch.row.ratio).toFixed(1)}%`);
+  if (!dims.length) return '';
+  return `
+    <div class="px-3 py-2 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[11px] text-[var(--muted-foreground)] leading-relaxed">
+      <span class="font-bold text-[var(--foreground)]">多維度行情參考：</span>${esc(dims.join(' ｜ '))}
+    </div>
+  `;
+}
+
 function renderMarketCalculatorBody(engineReady) {
-  const tab = marketSandbox.calcTab;
+  const tab = marketSandbox.calcTab === 'analysis' || marketSandbox.calcTab === 'sandbox' ? 'analysis' : 'prop';
 
   if (tab === 'prop') {
     const opts = getCrmPropertyOptionsForMarket();
     if (!opts.all.length) {
-      return `<div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)] text-center">目前 CRM 尚無在售庫存或進行中開發案件，可切換至「試算」手動輸入模擬條件。</div>`;
+      return `<div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)] text-center">尚無在售庫存或進行中開發案件，可切換至「市場分析」手動輸入條件。</div>`;
     }
 
     const q = marketSandbox.propSearch;
@@ -1688,7 +1793,6 @@ function renderMarketCalculatorBody(engineReady) {
     const onlyMarket = Boolean(marketSandbox.propOnlyHasMarket);
     const sortMode = marketSandbox.propSort || 'default';
 
-    // 依關鍵字與「只看有行情區」過濾，再統計各來源筆數
     const baseFiltered = opts.all.filter((o) => {
       if (onlyMarket && !o.hasMarket) return false;
       return matchMultiKeywords(o.searchFields, q);
@@ -1747,6 +1851,8 @@ function renderMarketCalculatorBody(engineReady) {
       const target = chosen._target;
       const fitRes = chosen._fitRes;
       const priceInsight = calcUnitPriceDiffInsight(target.price, target.size, target.district, target.buildingType, marketSandbox.data);
+      const compositeHtml = renderMarketPropCompositeSummary(target, marketSandbox.data);
+      const highAgeHtml = renderHighAgePracticalTip(dynAge);
 
       resultHtml = `
         <div class="pt-1 space-y-2.5">
@@ -1762,24 +1868,24 @@ function renderMarketCalculatorBody(engineReady) {
             <span>屋齡：<b class="text-[var(--foreground)]">${dynAge !== null ? `約 ${dynAge} 年` : (h.builtDate ? esc(h.builtDate) : '未填')}</b></span>
           </div>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 items-stretch">
-            ${renderMarketScoreTile('物件外部可賣度', `${fitRes.matchedDistrict || h.district || ''}市場大盤熱度`, fitRes)}
+            ${renderMarketScoreTile('綜合行情比對', `${fitRes.matchedDistrict || h.district || ''}多維度綜合參考`, fitRes)}
             <div class="flex flex-col justify-center">${renderUnitPriceDiffBanner(priceInsight)}</div>
           </div>
+          ${compositeHtml}
+          ${highAgeHtml}
         </div>
       `;
     }
 
     return `
       <div class="space-y-3">
-        <!-- 關鍵字搜尋列 -->
         <div class="flex items-center gap-1.5">
           <div class="relative flex-1 min-w-0">
-            <input id="search-market-prop" type="search" value="${esc(q)}" placeholder="搜尋案名、地址、區域、類型（空白分隔多關鍵字）" class="bg-[var(--background)] pr-8 text-xs" />
+            <input id="search-market-prop" type="search" value="${esc(q)}" placeholder="搜尋案名、地址、區域、類型" class="bg-[var(--background)] pr-8 text-xs" />
             ${q ? `<button type="button" data-act="market-clear-prop-search" class="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] px-1" title="清除搜尋">✕</button>` : ''}
           </div>
         </div>
 
-        <!-- 來源快速篩選 ＋ 排序 ＋ 只看有行情區 -->
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
             ${[
@@ -1809,10 +1915,9 @@ function renderMarketCalculatorBody(engineReady) {
           </div>
         </div>
 
-        <!-- 單選列表卡片（Radio 樣式＋右側即時分數徽章＋保留捲軸） -->
         <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] overflow-hidden">
           <div class="px-3 py-1.5 border-b border-[var(--card-border)] flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
-            <span>挑選物件（單選・唯讀不寫回）</span>
+            <span>挑選物件</span>
             <span class="font-semibold tabular-nums">符合 ${filtered.length} / 共 ${opts.all.length} 筆</span>
           </div>
           ${filtered.length ? `
@@ -1855,310 +1960,58 @@ function renderMarketCalculatorBody(engineReady) {
     `;
   }
 
-  if (tab === 'demand') {
-    const opts = getCrmDemandOptionsForMarket();
-    if (!opts.length) {
-      return `<div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)] text-center">目前 CRM 尚無買方需求單，可切換至「試算」手動輸入模擬條件。</div>`;
-    }
-
-    const q = marketSandbox.demandSearch;
-    const srcFilter = marketSandbox.demandSourceFilter || '全部';
-    const onlyMarket = Boolean(marketSandbox.demandOnlyHasMarket);
-    const sortMode = marketSandbox.demandSort || 'default';
-
-    const baseFiltered = opts.filter((o) => {
-      if (onlyMarket && !o.hasMarket) return false;
-      return matchMultiKeywords(o.searchFields, q);
-    });
-    const cntAll = baseFiltered.length;
-    const cntSelf = baseFiltered.filter((o) => !o.isExternal).length;
-    const cntExt = baseFiltered.filter((o) => o.isExternal).length;
-
-    const enriched = baseFiltered
-      .filter((o) => srcFilter === '全部' || o.sourceGroup === srcFilter)
-      .map((o, idx) => {
-        const d = o.demand;
-        const target = {
-          district: (d.prefDistricts || [])[0] || '',
-          districts: d.prefDistricts || [],
-          roadKeywords: d.roadKeywords || '',
-          budgetMax: toNullableNumber(d.budgetMax) > 0 ? Number(d.budgetMax) : null,
-          sizeMin: toNullableNumber(d.sizeMin),
-          sizeMax: toNullableNumber(d.sizeMax),
-          roomsMin: toNullableNumber(d.roomsMin),
-          roomsMax: toNullableNumber(d.roomsMax),
-          maxAge: toNullableNumber(d.maxAge),
-          buildingType: (d.prefTypes || [])[0] || '',
-        };
-        const fitRes = engineReady
-          ? calcMarketFitWithGuard(target, 'demand')
-          : { state: 'no_engine', score: null, matchedDistrict: '', availableDistricts: [] };
-        return { ...o, _idx: idx, _target: target, _fitRes: fitRes };
-      });
-
-    const filtered = enriched.sort((a, b) => {
-      const aOk = a._fitRes?.state === 'ready' && typeof a._fitRes.score === 'number';
-      const bOk = b._fitRes?.state === 'ready' && typeof b._fitRes.score === 'number';
-      if (sortMode === 'score_desc') {
-        if (aOk !== bOk) return aOk ? -1 : 1;
-        if (aOk && bOk && b._fitRes.score !== a._fitRes.score) return b._fitRes.score - a._fitRes.score;
-        return a._idx - b._idx;
-      }
-      if (sortMode === 'score_asc') {
-        if (aOk !== bOk) return aOk ? -1 : 1;
-        if (aOk && bOk && a._fitRes.score !== b._fitRes.score) return a._fitRes.score - b._fitRes.score;
-        return a._idx - b._idx;
-      }
-      if (a.hasMarket !== b.hasMarket) return Number(b.hasMarket) - Number(a.hasMarket);
-      return a._idx - b._idx;
-    });
-
-    let chosen = filtered.find((x) => x.id === marketSandbox.selectedDemandId) || null;
-    if (!chosen && filtered.length) {
-      chosen = filtered.find((x) => x.hasMarket) || filtered[0];
-      marketSandbox.selectedDemandId = chosen.id;
-    }
-
-    let resultHtml = '';
-    if (chosen) {
-      const d = chosen.demand;
-      const target = chosen._target;
-      const fitRes = chosen._fitRes;
-
-      resultHtml = `
-        <div class="pt-1 space-y-2.5">
-          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs flex flex-wrap gap-x-3 gap-y-1 text-[var(--muted-foreground)]">
-            <span class="font-bold text-[var(--primary)] w-full sm:w-auto">👤 ${esc(chosen.buyerName)}（${esc(chosen.sourceGroup)}）</span>
-            <span>急迫性：<b class="text-[var(--foreground)]">${esc(d.urgency || '中')}</b></span>
-            <span>目標區：<b class="text-[var(--foreground)]">${esc((d.prefDistricts || []).join('、') || '不限')}</b></span>
-            <span>類型：<b class="text-[var(--foreground)]">${esc((d.prefTypes || []).join('、') || '不限')}</b></span>
-            <span>預算上限：<b class="text-[var(--foreground)]">${target.budgetMax !== null ? `${target.budgetMax} 萬` : '未填'}</b></span>
-            ${target.sizeMin !== null || target.sizeMax !== null ? `<span>坪數：<b class="text-[var(--foreground)]">${target.sizeMin ?? '不限'}–${target.sizeMax ?? '不限'} 坪</b></span>` : ''}
-            ${target.roomsMin !== null || target.roomsMax !== null ? `<span>房數：<b class="text-[var(--foreground)]">${target.roomsMin ?? '不限'}–${target.roomsMax ?? '不限'} 房</b></span>` : ''}
-            ${target.maxAge !== null ? `<span>屋齡上限：<b class="text-[var(--foreground)]">≤ ${target.maxAge} 年</b></span>` : ''}
-            ${d.roadKeywords ? `<span>路段：<b class="text-[var(--foreground)]">${esc(d.roadKeywords)}</b></span>` : ''}
-          </div>
-          ${renderMarketScoreTile('客需市場接受度', `${fitRes.matchedDistrict || target.district || '目標區'}成交熱度對照`, fitRes)}
-        </div>
-      `;
-    }
-
-    return `
-      <div class="space-y-3">
-        <!-- 關鍵字搜尋列 -->
-        <div class="flex items-center gap-1.5">
-          <div class="relative flex-1 min-w-0">
-            <input id="search-market-demand" type="search" value="${esc(q)}" placeholder="搜尋買方姓名、區域、預算、類型、備註（空白分隔）" class="bg-[var(--background)] pr-8 text-xs" />
-            ${q ? `<button type="button" data-act="market-clear-demand-search" class="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] px-1" title="清除搜尋">✕</button>` : ''}
-          </div>
-        </div>
-
-        <!-- 自客／同業篩選 ＋ 排序 ＋ 只看有行情區 -->
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
-            ${[
-              ['全部', cntAll],
-              ['自客', cntSelf],
-              ['同業配合', cntExt],
-            ].map(([lbl, cnt]) => `
-              <button type="button" data-act="market-demand-src" data-val="${esc(lbl)}" class="px-2.5 py-1 rounded-full font-semibold whitespace-nowrap border transition ${srcFilter === lbl ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]' : 'bg-[var(--background)] text-[var(--muted-foreground)] border-[var(--border)] hover:border-[var(--primary)]'}">
-                ${esc(lbl)} (${cnt})
-              </button>
-            `).join('')}
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <div class="inline-flex bg-[var(--background)] border border-[var(--border)] rounded-lg p-0.5 text-[11px]">
-              ${[
-                ['default', '預設'],
-                ['score_desc', '高分優先'],
-                ['score_asc', '低分優先'],
-              ].map(([m, lbl]) => `
-                <button type="button" data-act="market-demand-sort" data-val="${m}" class="px-2 py-0.5 rounded-md font-semibold whitespace-nowrap ${sortMode === m ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">${lbl}</button>
-              `).join('')}
-            </div>
-            <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--muted-foreground)] cursor-pointer select-none whitespace-nowrap">
-              <input id="chk-market-demand-only" type="checkbox" ${onlyMarket ? 'checked' : ''} class="!w-3.5 !h-3.5 accent-[var(--primary)]" />
-              只看有行情區
-            </label>
-          </div>
-        </div>
-
-        <!-- 單選列表卡片（Radio 樣式＋右側即時分數徽章＋保留捲軸） -->
-        <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] overflow-hidden">
-          <div class="px-3 py-1.5 border-b border-[var(--card-border)] flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
-            <span>挑選客需（單選・唯讀不寫回）</span>
-            <span class="font-semibold tabular-nums">符合 ${filtered.length} / 共 ${opts.length} 筆</span>
-          </div>
-          ${filtered.length ? `
-            <div id="market-demand-list" class="max-h-56 overflow-y-auto divide-y divide-[var(--card-border)]">
-              ${filtered.map((o) => {
-                const isSel = chosen && o.id === chosen.id;
-                return `
-                  <button type="button" data-act="market-sel-demand" data-id="${esc(o.id)}" class="w-full text-left px-3 py-2 flex items-center justify-between gap-2 transition ${isSel ? 'bg-[var(--primary-light)]' : 'bg-[var(--card)] hover:bg-[var(--background)]'}">
-                    <div class="min-w-0 flex-1 space-y-0.5">
-                      <div class="flex items-center gap-1.5 min-w-0">
-                        <span class="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${o.isExternal ? 'tint-warning' : 'tint-primary'}">${esc(o.sourceGroup)}</span>
-                        <span class="text-xs font-bold text-[var(--foreground)] truncate">${esc(o.buyerName)}</span>
-                        <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold tint-muted shrink-0">急:${esc(o.urgency)}</span>
-                      </div>
-                      <div class="text-[11px] text-[var(--muted-foreground)] flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-                        <span>${esc(o.distsText)}</span>
-                        <span class="font-semibold text-[var(--foreground)]">${esc(o.budgetText)}</span>
-                        <span>${esc(o.typesText)}</span>
-                      </div>
-                    </div>
-                    <div class="flex items-center gap-2 shrink-0">
-                      ${renderMarketInlineScoreBadge(o._fitRes)}
-                      <span class="w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${isSel ? 'border-[var(--primary)]' : 'border-[var(--border)]'}">
-                        ${isSel ? `<span class="w-2 h-2 rounded-full bg-[var(--primary)]"></span>` : ''}
-                      </span>
-                    </div>
-                  </button>
-                `;
-              }).join('')}
-            </div>
-          ` : `
-            <div class="p-4 text-center text-xs text-[var(--muted-foreground)]">
-              找不到符合條件的客需，請放寬關鍵字或取消「只看有行情區」。
-            </div>
-          `}
-        </div>
-
-        ${resultHtml}
-      </div>
-    `;
-  }
-
-  // tab === 'sandbox' ([ 試算 ]) — 模擬物件／模擬客需（單組切換＋一鍵帶入看板最熱門條件＋數值合理性防呆）
-  const isPropSub = marketSandbox.sandboxSub !== 'demand';
+  // tab === 'analysis' ([ 市場分析 ]) — 聚焦主力定位、價格帶策略與實戰變數提醒（移除模擬客需與重複熱度分數）
   const p = marketSandbox.prop;
-  const d = marketSandbox.demand;
   const pTarget = buildSandboxPropTarget();
-  const dTarget = buildSandboxDemandTarget();
-  const curTarget = isPropSub ? pTarget : dTarget;
-  const fitRes = engineReady
-    ? calcMarketFitWithGuard(curTarget, isPropSub ? 'prop' : 'demand', { validate: true })
-    : (() => {
-        const errs = validateMarketSandboxInput(curTarget, isPropSub ? 'prop' : 'demand');
-        return errs.length
-          ? { state: 'invalid', score: null, errors: errs, matchedDistrict: '', availableDistricts: [] }
-          : { state: 'no_engine', score: null, matchedDistrict: '', availableDistricts: [] };
-      })();
-  const isInvalid = fitRes.state === 'invalid';
-  const priceInsight = (isPropSub && !isInvalid)
-    ? calcUnitPriceDiffInsight(pTarget.price, pTarget.size, pTarget.district, pTarget.buildingType, marketSandbox.data)
-    : null;
-
   const sandboxTypeOpts = MARKET_BUILDING_TYPES;
 
   return `
     <div class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="inline-flex bg-[var(--background)] border border-[var(--border)] rounded-xl p-0.5 text-xs">
-          <button type="button" data-act="market-sandbox-sub" data-sub="prop" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${isPropSub ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">模擬物件</button>
-          <button type="button" data-act="market-sandbox-sub" data-sub="demand" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${!isPropSub ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">模擬客需</button>
-        </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <button type="button" id="btn-market-hot-preset" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] whitespace-nowrap">✨ 帶入目前看板區域最熱門</button>
-          <button type="button" id="btn-market-reset" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] whitespace-nowrap">↺ 還原示範</button>
-          <button type="button" id="btn-market-calc" class="px-3.5 py-1.5 rounded-lg text-xs font-bold btn-primary whitespace-nowrap">🧮 試算分數</button>
-        </div>
+      <div class="flex flex-wrap items-center justify-end gap-1.5">
+        <button type="button" id="btn-market-hot-preset" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] whitespace-nowrap">✨ 帶入目前看板區域最熱門</button>
+        <button type="button" id="btn-market-reset" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] whitespace-nowrap">↺ 還原示範</button>
+        <button type="button" id="btn-market-calc" class="px-3.5 py-1.5 rounded-lg text-xs font-bold btn-primary whitespace-nowrap">🔍 更新分析</button>
       </div>
 
-      <div id="market-sandbox-result" class="space-y-2.5">
-        ${isPropSub ? `
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 items-stretch">
-            ${renderMarketScoreTile('物件外部可賣度', `${fitRes.matchedDistrict || pTarget.district || '模擬物件'}對照市場熱度`, fitRes)}
-            <div class="flex flex-col justify-center">${renderUnitPriceDiffBanner(priceInsight, isInvalid ? fitRes.errors : null)}</div>
-          </div>
-        ` : renderMarketScoreTile('客需市場接受度', `${fitRes.matchedDistrict || dTarget.district || '模擬客需'}對照市場熱度`, fitRes)}
+      <div id="market-sandbox-result">
+        ${renderMarketAnalysisReport(pTarget, marketSandbox.data)}
       </div>
 
-      ${isPropSub ? `
-        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
-          <div class="text-xs font-bold text-[var(--primary)]">🏠 模擬物件條件（留空欄位不參與計算）</div>
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">行政區</span>
-              <input data-ms-prop="district" type="text" value="${esc(p.district)}" placeholder="例：中山區" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block col-span-1 sm:col-span-2">
-              <span class="text-[var(--muted-foreground)]">路段</span>
-              <input data-ms-prop="road" type="text" value="${esc(p.road)}" placeholder="例：南京東路二段" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">總價（萬）</span>
-              <input data-ms-prop="price" type="number" min="1" step="10" value="${esc(p.price)}" placeholder="留空略過" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">房數</span>
-              <input data-ms-prop="rooms" type="number" step="1" min="0" max="50" value="${esc(p.rooms)}" placeholder="留空略過" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">權狀坪數</span>
-              <input data-ms-prop="size" type="number" min="0.1" step="0.1" value="${esc(p.size)}" placeholder="留空略過" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">屋齡（0–120 年）</span>
-              <input data-ms-prop="age" type="number" step="1" min="0" max="120" value="${esc(p.age)}" placeholder="留空略過" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block col-span-1 sm:col-span-2">
-              <span class="text-[var(--muted-foreground)]">建物類型</span>
-              <select data-ms-prop="buildingType" class="bg-[var(--card)]">
-                ${sandboxTypeOpts.map((t) => `<option value="${esc(t)}" ${p.buildingType === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
-              </select>
-            </label>
-          </div>
+      <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
+        <div class="text-xs font-bold text-[var(--primary)]">🏠 分析條件</div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+          <label class="space-y-1 block">
+            <span class="text-[var(--muted-foreground)]">行政區</span>
+            <input data-ms-prop="district" type="text" value="${esc(p.district)}" placeholder="例：中山區" class="bg-[var(--card)]" />
+          </label>
+          <label class="space-y-1 block col-span-1 sm:col-span-2">
+            <span class="text-[var(--muted-foreground)]">路段</span>
+            <input data-ms-prop="road" type="text" value="${esc(p.road)}" placeholder="例：南京東路二段" class="bg-[var(--card)]" />
+          </label>
+          <label class="space-y-1 block">
+            <span class="text-[var(--muted-foreground)]">總價（萬）</span>
+            <input data-ms-prop="price" type="number" min="1" step="10" value="${esc(p.price)}" placeholder="選填" class="bg-[var(--card)]" />
+          </label>
+          <label class="space-y-1 block">
+            <span class="text-[var(--muted-foreground)]">房數</span>
+            <input data-ms-prop="rooms" type="number" step="1" min="0" max="50" value="${esc(p.rooms)}" placeholder="選填" class="bg-[var(--card)]" />
+          </label>
+          <label class="space-y-1 block">
+            <span class="text-[var(--muted-foreground)]">權狀坪數</span>
+            <input data-ms-prop="size" type="number" min="0.1" step="0.1" value="${esc(p.size)}" placeholder="選填" class="bg-[var(--card)]" />
+          </label>
+          <label class="space-y-1 block">
+            <span class="text-[var(--muted-foreground)]">屋齡（年）</span>
+            <input data-ms-prop="age" type="number" step="1" min="0" max="120" value="${esc(p.age)}" placeholder="選填" class="bg-[var(--card)]" />
+          </label>
+          <label class="space-y-1 block col-span-1 sm:col-span-2">
+            <span class="text-[var(--muted-foreground)]">建物類型</span>
+            <select data-ms-prop="buildingType" class="bg-[var(--card)]">
+              ${sandboxTypeOpts.map((t) => `<option value="${esc(t)}" ${p.buildingType === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+            </select>
+          </label>
         </div>
-      ` : `
-        <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
-          <div class="text-xs font-bold text-[var(--primary)]">👤 模擬客需條件（留空欄位不參與計算）</div>
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">行政區</span>
-              <input data-ms-demand="district" type="text" value="${esc(d.district)}" placeholder="例：中山區" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block col-span-1 sm:col-span-2">
-              <span class="text-[var(--muted-foreground)]">路段關鍵字</span>
-              <input data-ms-demand="roadKeywords" type="text" value="${esc(d.roadKeywords)}" placeholder="逗號或空白分隔" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">預算下限（萬）</span>
-              <input data-ms-demand="budgetMin" type="number" min="1" step="10" value="${esc(d.budgetMin)}" placeholder="留空略過" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">預算上限（萬）</span>
-              <input data-ms-demand="budgetMax" type="number" min="1" step="10" value="${esc(d.budgetMax)}" placeholder="留空略過" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">最大屋齡（0–120）</span>
-              <input data-ms-demand="maxAge" type="number" step="1" min="0" max="120" value="${esc(d.maxAge)}" placeholder="留空略過" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">房數（最少）</span>
-              <input data-ms-demand="roomsMin" type="number" step="1" min="0" max="50" value="${esc(d.roomsMin)}" placeholder="留空略過" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">房數（最多）</span>
-              <input data-ms-demand="roomsMax" type="number" step="1" min="0" max="50" value="${esc(d.roomsMax)}" placeholder="留空略過" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">建物類型</span>
-              <select data-ms-demand="buildingType" class="bg-[var(--card)]">
-                ${sandboxTypeOpts.map((t) => `<option value="${esc(t)}" ${d.buildingType === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
-              </select>
-            </label>
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">坪數（最小）</span>
-              <input data-ms-demand="sizeMin" type="number" min="0.1" step="0.5" value="${esc(d.sizeMin)}" placeholder="留空略過" class="bg-[var(--card)]" />
-            </label>
-            <label class="space-y-1 block">
-              <span class="text-[var(--muted-foreground)]">坪數（最大）</span>
-              <input data-ms-demand="sizeMax" type="number" min="0.1" step="0.5" value="${esc(d.sizeMax)}" placeholder="留空略過" class="bg-[var(--card)]" />
-            </label>
-          </div>
-        </div>
-      `}
+      </div>
     </div>
   `;
 }
@@ -2177,6 +2030,8 @@ function renderMarketPanel() {
   const priceRangeP25P75 = (distData && distData.priceRangeP25P75 && typeof distData.priceRangeP25P75 === 'object') ? distData.priceRangeP25P75 : {};
   const availTypes = getAvailableBuildingTypesForSummary(distData);
   const quickChips = getAvailableMarketQuickChips(data);
+  const refWindowLabel = formatMarketRefWindowLabel(data);
+  const activeCalcTab = marketSandbox.calcTab === 'analysis' || marketSandbox.calcTab === 'sandbox' ? 'analysis' : 'prop';
 
   const typeGridCls = availTypes.length <= 1
     ? 'grid-cols-1'
@@ -2199,10 +2054,6 @@ function renderMarketPanel() {
     <div class="space-y-4">
       <div class="list-sticky-head -mx-3 px-3 sm:-mx-5 sm:px-5 -mt-1.5 pt-1.5 pb-2 space-y-2 border-b border-[var(--card-border)]">
         ${renderDevSubBar('market')}
-        <div class="text-[11px] text-[var(--muted-foreground)] bg-[var(--card)] border border-[var(--border)] rounded-xl px-3 py-1.5 flex items-center justify-between gap-2">
-          <span>🧪 唯讀市調沙盒：專注對照市場大盤行情與接受度，不會寫回或影響任何 CRM 資料。</span>
-          <span class="shrink-0 font-semibold ${engineReady ? 'text-[var(--primary)]' : 'text-[var(--error)]'}">${engineReady ? '引擎就緒 ✓' : '引擎未載入'}</span>
-        </div>
       </div>
 
       <!-- (A) 市場行情看板（台北｜新北｜全國） -->
@@ -2212,58 +2063,48 @@ function renderMarketPanel() {
             <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary shrink-0">A. 市場行情看板</span>
             <h2 class="font-bold text-sm sm:text-base text-[var(--foreground)] truncate">${esc(view.title)}</h2>
           </div>
-          <!-- 三層層級切換：台北｜新北｜全國 -->
-          <div class="inline-flex bg-[var(--background)] border border-[var(--border)] rounded-xl p-0.5 text-xs shrink-0">
-            ${[
-              ['taipei', '台北'],
-              ['ntpc', '新北'],
-              ['national', '全國'],
-            ].map(([sc, lbl]) => `
-              <button type="button" data-act="market-scope" data-scope="${sc}" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${view.scope === sc ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">${lbl}</button>
-            `).join('')}
-          </div>
+          ${data?.updatedAt ? `<span id="market-updated-at" class="text-[11px] font-semibold text-[var(--muted-foreground)] tabular-nums shrink-0">更新時間：${esc(data.updatedAt)}</span>` : ''}
         </div>
 
-        <!-- 單層區域／縣市下拉選單 ＋ 樣本數／統計區間／更新日期 -->
+        <!-- 層級切換 ＋ 區域下拉 ＋ 資料引用時間與樣本數 -->
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <select id="sel-market-area" class="!w-auto !py-1.5 !px-2.5 text-xs font-semibold bg-[var(--background)] max-w-full">
-            ${view.options.map((opt) => {
-              const suffix = opt.count > 0 ? `（${opt.count.toLocaleString()} 筆）` : '（尚無資料）';
-              return `<option value="${esc(opt.value)}" ${opt.value === view.selected ? 'selected' : ''}>${esc(opt.label)}${suffix}</option>`;
-            }).join('')}
-          </select>
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="inline-flex bg-[var(--background)] border border-[var(--border)] rounded-xl p-0.5 text-xs shrink-0">
+              ${[
+                ['taipei', '台北'],
+                ['ntpc', '新北'],
+                ['national', '全國'],
+              ].map(([sc, lbl]) => `
+                <button type="button" data-act="market-scope" data-scope="${sc}" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${view.scope === sc ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">${lbl}</button>
+              `).join('')}
+            </div>
+            <select id="sel-market-area" class="!w-auto !py-1.5 !px-2.5 text-xs font-semibold bg-[var(--background)] max-w-full">
+              ${view.options.map((opt) => {
+                const suffix = opt.count > 0 ? `（${opt.count.toLocaleString()} 筆）` : '（尚無資料）';
+                return `<option value="${esc(opt.value)}" ${opt.value === view.selected ? 'selected' : ''}>${esc(opt.label)}${suffix}</option>`;
+              }).join('')}
+            </select>
+          </div>
           <div class="flex flex-wrap items-center gap-1.5">
-            ${data?.windowMonths ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold tint-muted tabular-nums">近 ${Number(data.windowMonths)} 個月</span>` : ''}
-            ${distData ? `
-              <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold tint-primary tabular-nums">樣本 ${Number(distData.sampleCount || 0).toLocaleString()} 筆</span>
-              <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold tint-muted tabular-nums">更新 ${esc(data?.updatedAt || '—')}</span>
-            ` : (data?.updatedAt ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold tint-muted tabular-nums">更新 ${esc(data.updatedAt)}</span>` : '')}
+            ${refWindowLabel ? `<span id="market-ref-period" class="px-2 py-0.5 rounded-full text-[11px] font-semibold tint-muted tabular-nums">資料引用：${esc(refWindowLabel)}</span>` : ''}
+            ${distData ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold tint-primary tabular-nums">樣本 ${Number(distData.sampleCount || 0).toLocaleString()} 筆</span>` : ''}
           </div>
         </div>
 
         ${marketSandbox.status === 'loading' ? `
           <div class="p-6 text-center text-xs text-[var(--muted-foreground)] bg-[var(--background)] rounded-xl border border-[var(--border)]">
-            正在載入最新市場行情數據（market-summary.json）...
+            載入市場行情數據中...
           </div>
         ` : marketSandbox.status === 'error' ? `
           <div class="p-4 rounded-xl tint-error border border-error-soft text-xs flex flex-wrap items-center justify-between gap-2">
             <span>無法載入市場行情數據：${esc(marketSandbox.error || '網路連線異常')}</span>
-            <button type="button" data-act="market-reload" class="px-3 py-1 rounded-lg font-bold bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] hover:border-[var(--primary)]">重試載入</button>
+            <button type="button" data-act="market-reload" class="px-3 py-1 rounded-lg font-bold bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] hover:border-[var(--primary)]">重試</button>
           </div>
         ` : distData ? `
-          ${distData.isFallbackAgg ? `
-            <div class="px-3 py-2 rounded-xl tint-warning border border-warning-soft text-[11px] leading-relaxed">
-              ℹ 目前行情檔（${esc(data?.version || '舊版')}）尚未提供獨立彙總欄位，此處暫依既有 ${distData.aggAreaCount || 1} 區資料推估；待市調引擎升級 V1.0.3 後將自動讀取完整統計。
-            </div>
-          ` : ''}
-
           <!-- 參考單價（依實際資料動態渲染，有值才顯示、無值不留空白格） -->
           ${availTypes.length ? `
             <div class="space-y-1.5">
-              <div class="flex flex-wrap items-baseline justify-between gap-1">
-                <span class="text-xs font-bold text-[var(--foreground)]">💰 參考單價（均價・萬／坪）</span>
-                <span class="text-[11px] text-[var(--muted-foreground)]">附中位數與 P25–P75</span>
-              </div>
+              <div class="text-xs font-bold text-[var(--foreground)]">💰 參考單價（均價・萬／坪）</div>
               <div class="grid ${typeGridCls} gap-1.5 sm:gap-2">
                 ${availTypes.map((t, idx) => {
                   const avgVal = toNullableNumber(avgUnitPrice[t]);
@@ -2292,17 +2133,12 @@ function renderMarketPanel() {
             </div>
           ` : ''}
 
-          <!-- 預留擴充指標（全區單價區間、前期漲跌趨勢 — 有數據自動顯示，無數據隱藏） -->
           ${renderMarketExtMetrics(distData)}
 
-          <!-- 占比排行區塊（僅顯示 ratio > 0） -->
           ${barCards.length ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${barCards.join('')}</div>` : ''}
-
-          ${data?.note ? `<div class="text-[11px] text-[var(--muted-foreground)] leading-relaxed">※ ${esc(data.note)}</div>` : ''}
         ` : `
           <div class="p-5 text-center space-y-2.5 bg-[var(--background)] rounded-xl border border-[var(--border)]">
             <div class="text-xs font-bold text-[var(--foreground)]">尚無「${esc(view.title)}」實價登錄統計資料</div>
-            <div class="text-[11px] text-[var(--muted-foreground)]">待市調引擎匯入該區／該縣市實價資料後，按下「↻ 更新行情」即可自動顯示。</div>
             ${quickChips.length ? `
               <div class="pt-1 flex flex-wrap items-center justify-center gap-1.5">
                 <span class="text-[11px] text-[var(--muted-foreground)]">目前已收錄：</span>
@@ -2317,23 +2153,21 @@ function renderMarketPanel() {
         `}
       </section>
 
-      <!-- (B) 計算機（物件｜客需｜試算） -->
+      <!-- (B) 物件比對與市場分析（物件｜市場分析） -->
       <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3.5 shadow-[0_8px_24px_rgba(0,0,0,0.04)]">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
-            <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">B. 計算機</span>
-            <span class="text-xs text-[var(--muted-foreground)]">市場大盤對照（唯讀）</span>
+            <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">B. 行情對照</span>
           </div>
           <div class="inline-flex bg-[var(--background)] border border-[var(--border)] rounded-xl p-0.5 text-xs">
-            <button type="button" data-act="market-calc-tab" data-tab="prop" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${marketSandbox.calcTab === 'prop' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">物件</button>
-            <button type="button" data-act="market-calc-tab" data-tab="demand" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${marketSandbox.calcTab === 'demand' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">客需</button>
-            <button type="button" data-act="market-calc-tab" data-tab="sandbox" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${marketSandbox.calcTab === 'sandbox' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">試算</button>
+            <button type="button" data-act="market-calc-tab" data-tab="prop" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${activeCalcTab === 'prop' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">物件</button>
+            <button type="button" data-act="market-calc-tab" data-tab="analysis" class="px-3 py-1 rounded-lg font-bold whitespace-nowrap ${activeCalcTab === 'analysis' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">市場分析</button>
           </div>
         </div>
 
-        ${!engineReady ? `
+        ${!engineReady && activeCalcTab === 'prop' ? `
           <div class="p-3 rounded-xl tint-warning border border-warning-soft text-xs">
-            ⚠ 尚未偵測到 <code>window.CCLinMarketEngine</code>（請確認網路可連線至 GitHub Pages 載入 <code>scoring.js</code>）。
+            ⚠ 尚未偵測到算分引擎（<code>scoring.js</code>），請確認網路連線。
           </div>
         ` : ''}
 
@@ -2452,7 +2286,20 @@ function renderDevCasePanel() {
           </div>
         </div>
         <div data-scroll-box="list" class="flex-1 min-h-0 md:overflow-y-auto md:pr-1 pt-2 space-y-2">
-          ${filtered.length === 0 ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 text-center text-xs text-[var(--muted-foreground)]">查無符合條件的開發案件</div>` : filtered.map((d) => {
+          ${filtered.length === 0 ? (() => {
+            const hasKw = Boolean(String(ui.searchDev || '').trim());
+            const hasOtherF = ui.devSrcFilter !== '全部' || ui.devStFilter !== '全部' || advFilterCount > 0;
+            return `
+              <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 text-center space-y-2.5">
+                <div class="text-xs font-semibold text-[var(--muted-foreground)]">${hasKw || hasOtherF ? '查無符合條件的開發案件' : '目前尚無開發案件'}</div>
+                <div class="flex flex-wrap items-center justify-center gap-1.5">
+                  ${hasKw ? `<button type="button" data-act="clear-dev-search" class="px-3 py-1.5 rounded-lg text-xs font-semibold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">清除關鍵字</button>` : ''}
+                  ${hasOtherF ? `<button type="button" data-act="reset-dev-all-filters" class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)]">重設篩選</button>` : ''}
+                  ${!hasKw && !hasOtherF ? `<button type="button" data-act="open-new-dev" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">＋ 新增開發</button>` : ''}
+                </div>
+              </div>
+            `;
+          })() : filtered.map((d) => {
             const h = getHouse(d.houseId);
             const lsum = getDevLetterSummary(d.id);
             const active = sel?.id === d.id;
@@ -3268,7 +3115,19 @@ function renderRel() {
           </div>
         </div>
         <div data-scroll-box="list" class="flex-1 min-h-0 md:overflow-y-auto md:pr-1 pt-2 space-y-2">
-          ${filtered.map((c) => {
+          ${filtered.length === 0 ? (() => {
+            const hasKw = Boolean(String(ui.searchRel || '').trim());
+            const hasF = ui.relFilter !== '全部';
+            return `
+              <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 text-center space-y-2.5">
+                <div class="text-xs font-semibold text-[var(--muted-foreground)]">${hasKw || hasF ? '查無符合條件的關係人' : '目前尚未建立關係人資料'}</div>
+                <div class="flex flex-wrap items-center justify-center gap-1.5">
+                  ${hasKw || hasF ? `<button type="button" data-act="clear-rel-filters" class="px-3 py-1.5 rounded-lg text-xs font-semibold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">清除篩選／關鍵字</button>` : ''}
+                  <button type="button" data-act="open-new-contact" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">＋ 新增關係</button>
+                </div>
+              </div>
+            `;
+          })() : filtered.map((c) => {
             const st = getContactStats(c.id);
             const effRoles = getEffectiveContactRoles(c);
             const phones = c.phones || [];
@@ -6209,15 +6068,6 @@ function bindEvents() {
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restorePropScroll);
     marketPropListEl.onscroll = () => { marketSandbox.propListScrollTop = marketPropListEl.scrollTop; };
   }
-  const marketDemandListEl = document.getElementById('market-demand-list');
-  if (marketDemandListEl) {
-    const restoreDemandScroll = () => {
-      if (marketSandbox.demandListScrollTop > 0) marketDemandListEl.scrollTop = marketSandbox.demandListScrollTop;
-    };
-    restoreDemandScroll();
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restoreDemandScroll);
-    marketDemandListEl.onscroll = () => { marketSandbox.demandListScrollTop = marketDemandListEl.scrollTop; };
-  }
 
   const selMarketArea = document.getElementById('sel-market-area');
   if (selMarketArea) {
@@ -6229,34 +6079,30 @@ function bindEvents() {
       render();
     };
   }
-  [
-    ['search-market-prop', 'propSearch', 'propListScrollTop'],
-    ['search-market-demand', 'demandSearch', 'demandListScrollTop'],
-  ].forEach(([elId, key, scrollKey]) => {
-    const el = document.getElementById(elId);
-    if (!el) return;
+  const searchMarketPropEl = document.getElementById('search-market-prop');
+  if (searchMarketPropEl) {
     let isComposing = false;
     const commitMarketSearch = () => {
-      const p = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length;
-      marketSandbox[key] = el.value;
-      marketSandbox[scrollKey] = 0;
+      const p = typeof searchMarketPropEl.selectionStart === 'number' ? searchMarketPropEl.selectionStart : searchMarketPropEl.value.length;
+      marketSandbox.propSearch = searchMarketPropEl.value;
+      marketSandbox.propListScrollTop = 0;
       render();
-      const ag = document.getElementById(elId);
+      const ag = document.getElementById('search-market-prop');
       if (ag) {
         ag.focus();
         try { ag.setSelectionRange(p, p); } catch (_) {}
       }
     };
-    el.addEventListener('compositionstart', () => { isComposing = true; });
-    el.addEventListener('compositionend', () => {
+    searchMarketPropEl.addEventListener('compositionstart', () => { isComposing = true; });
+    searchMarketPropEl.addEventListener('compositionend', () => {
       isComposing = false;
       commitMarketSearch();
     });
-    el.oninput = (e) => {
+    searchMarketPropEl.oninput = (e) => {
       if (isComposing || e?.isComposing) return;
       commitMarketSearch();
     };
-  });
+  }
   const chkMarketPropOnly = document.getElementById('chk-market-prop-only');
   if (chkMarketPropOnly) {
     chkMarketPropOnly.onchange = () => {
@@ -6265,23 +6111,9 @@ function bindEvents() {
       render();
     };
   }
-  const chkMarketDemandOnly = document.getElementById('chk-market-demand-only');
-  if (chkMarketDemandOnly) {
-    chkMarketDemandOnly.onchange = () => {
-      marketSandbox.demandOnlyHasMarket = chkMarketDemandOnly.checked;
-      marketSandbox.demandListScrollTop = 0;
-      render();
-    };
-  }
   document.querySelectorAll('[data-ms-prop]').forEach((el) => {
     const key = el.dataset.msProp;
     const syncVal = () => { marketSandbox.prop[key] = el.value; };
-    el.oninput = syncVal;
-    el.onchange = syncVal;
-  });
-  document.querySelectorAll('[data-ms-demand]').forEach((el) => {
-    const key = el.dataset.msDemand;
-    const syncVal = () => { marketSandbox.demand[key] = el.value; };
     el.oninput = syncVal;
     el.onchange = syncVal;
   });
@@ -6297,41 +6129,20 @@ function bindEvents() {
   if (btnMarketCalc) {
     btnMarketCalc.onclick = () => {
       document.querySelectorAll('[data-ms-prop]').forEach((el) => { marketSandbox.prop[el.dataset.msProp] = el.value; });
-      document.querySelectorAll('[data-ms-demand]').forEach((el) => { marketSandbox.demand[el.dataset.msDemand] = el.value; });
-      const isPropSub = marketSandbox.sandboxSub !== 'demand';
-      const target = isPropSub ? buildSandboxPropTarget() : buildSandboxDemandTarget();
-      const validationErrors = validateMarketSandboxInput(target, isPropSub ? 'prop' : 'demand');
-      const engineReady = Boolean(typeof window !== 'undefined' && window.CCLinMarketEngine);
-      if (!validationErrors.length && !engineReady) {
-        showToast('尚未載入 CCLinMarketEngine 算分引擎，請確認網路連線');
-        return;
-      }
-      const fitRes = validationErrors.length
-        ? { state: 'invalid', score: null, errors: validationErrors, matchedDistrict: '', availableDistricts: [] }
-        : calcMarketFitWithGuard(target, isPropSub ? 'prop' : 'demand', { validate: true });
+      const target = buildSandboxPropTarget();
+      const validationErrors = validateMarketSandboxInput(target);
       const box = document.getElementById('market-sandbox-result');
       if (box) {
-        if (isPropSub) {
-          const isInv = fitRes.state === 'invalid';
-          const insight = isInv ? null : calcUnitPriceDiffInsight(target.price, target.size, target.district, target.buildingType, marketSandbox.data);
-          box.innerHTML = `
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 items-stretch">
-              ${renderMarketScoreTile('物件外部可賣度', `${fitRes.matchedDistrict || target.district || '模擬物件'}對照市場熱度`, fitRes)}
-              <div class="flex flex-col justify-center">${renderUnitPriceDiffBanner(insight, isInv ? fitRes.errors : null)}</div>
-            </div>
-          `;
-        } else {
-          box.innerHTML = renderMarketScoreTile('客需市場接受度', `${fitRes.matchedDistrict || target.district || '模擬客需'}對照市場熱度`, fitRes);
-        }
+        box.innerHTML = renderMarketAnalysisReport(target, marketSandbox.data);
       } else {
         render();
       }
-      if (fitRes.state === 'invalid') {
-        showToast(`數值有誤：${fitRes.errors[0] || '請檢查輸入條件'}`);
-      } else if (fitRes.state === 'no_market') {
-        showToast(`尚無「${fitRes.missingLabel || '該區'}」實價行情資料`);
+      if (validationErrors.length) {
+        showToast(`數值有誤：${validationErrors[0] || '請檢查輸入條件'}`);
+      } else if (!resolveMarketDistrictData(target.district, marketSandbox.data)) {
+        showToast(`尚無「${target.district || '該區'}」實價行情資料`);
       } else {
-        showToast(isPropSub ? `試算完成｜物件外部可賣度 ${fitRes.score ?? '—'}%` : `試算完成｜客需市場接受度 ${fitRes.score ?? '—'}%`);
+        showToast('已更新市場分析');
       }
     };
   }
@@ -6340,7 +6151,6 @@ function bindEvents() {
     btnMarketReset.onclick = () => {
       const defaults = createDefaultMarketSandboxInputs();
       marketSandbox.prop = defaults.prop;
-      marketSandbox.demand = defaults.demand;
       render();
       showToast('已還原中山區示範數值');
     };
@@ -6366,16 +6176,14 @@ function bindEvents() {
         else { marketSandbox.scope = 'national'; marketSandbox.selectedCity = v; }
         render();
       }
-      else if (a === 'market-calc-tab') { captureMarketListScroll(); marketSandbox.calcTab = btn.dataset.tab; render(); }
-      else if (a === 'market-sandbox-sub') { marketSandbox.sandboxSub = btn.dataset.sub; render(); }
+      else if (a === 'market-calc-tab') { captureMarketListScroll(); marketSandbox.calcTab = btn.dataset.tab === 'analysis' ? 'analysis' : 'prop'; render(); }
       else if (a === 'market-prop-src') { marketSandbox.propSourceFilter = btn.dataset.val; marketSandbox.propListScrollTop = 0; render(); }
-      else if (a === 'market-demand-src') { marketSandbox.demandSourceFilter = btn.dataset.val; marketSandbox.demandListScrollTop = 0; render(); }
       else if (a === 'market-prop-sort') { marketSandbox.propSort = btn.dataset.val; marketSandbox.propListScrollTop = 0; render(); }
-      else if (a === 'market-demand-sort') { marketSandbox.demandSort = btn.dataset.val; marketSandbox.demandListScrollTop = 0; render(); }
       else if (a === 'market-clear-prop-search') { marketSandbox.propSearch = ''; marketSandbox.propListScrollTop = 0; render(); }
-      else if (a === 'market-clear-demand-search') { marketSandbox.demandSearch = ''; marketSandbox.demandListScrollTop = 0; render(); }
       else if (a === 'market-sel-prop') { captureMarketListScroll(); marketSandbox.selectedPropRef = btn.dataset.ref; render(); }
-      else if (a === 'market-sel-demand') { captureMarketListScroll(); marketSandbox.selectedDemandId = btn.dataset.id; render(); }
+      else if (a === 'clear-dev-search') { ui.searchDev = ''; render(); }
+      else if (a === 'reset-dev-all-filters') { ui.searchDev = ''; ui.devSrcFilter = '全部'; ui.devStFilter = '全部'; ui.devTypeFilter = '全部'; ui.devParkFilter = '全部'; render(); }
+      else if (a === 'clear-rel-filters') { ui.searchRel = ''; ui.relFilter = '全部'; render(); }
       else if (a === 'match-role') { ui.matchRoleFilter = btn.dataset.val; render(); }
       else if (a === 'demand-filter') { ui.demandFilter = btn.dataset.val; render(); }
       else if (a === 'toggle-demand-sort') { ui.demandSort = ui.demandSort === 'asc' ? 'desc' : 'asc'; render(); }

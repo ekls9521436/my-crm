@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.4 — 工作情況報表、唯讀簡報模式與系統啟動入口
+// C.C.LIN.房仲作業系統 v1.1.5 — 工作情況報表、唯讀簡報模式與系統啟動入口
 
 // =========================================================================
 // 11.6 Date-Range Work Report Engine (工作情況報表)
@@ -10,6 +10,22 @@ function getMonthRange(offsetMonths = 0) {
   const start = new Date(y, m, 1);
   const end = new Date(y, m + 1, 0);
   return { start: formatDate(start), end: formatDate(end) };
+}
+
+function isNonPersonalMasterSyncLog(log) {
+  if (!log) return false;
+  const noteStr = String(log.note || '');
+  const isMasterSync = /總表同步|總表自動同步|總表已移除/.test(noteStr);
+  if (!isMasterSync) return false;
+  if (log.listingId) {
+    const lst = getListing(log.listingId);
+    if (lst) return lst.source !== '個人';
+  }
+  if (log.houseId) {
+    const hListings = (db.listings || []).filter((x) => x.houseId === log.houseId);
+    if (hListings.length > 0 && hListings.every((x) => x.source !== '個人')) return true;
+  }
+  return false;
 }
 
 function computeWorkReport(rawStart, rawEnd, opts) {
@@ -24,7 +40,10 @@ function computeWorkReport(rawStart, rawEnd, opts) {
     return /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= startDate && d <= endDate;
   };
 
-  const allLogsInRange = (db.activityLogs || []).filter((l) => inRange(l.date || l.createdAt));
+  // v1.1.5：排除非個人案（公司／配案）的總表自動同步／確認套用紀錄，避免干擾個人工作報表
+  const allLogsInRange = (db.activityLogs || []).filter((l) =>
+    inRange(l.date || l.createdAt) && !isNonPersonalMasterSyncLog(l)
+  );
   const systemLogsInRangeCount = allLogsInRange.filter((l) => l.isSystem === true).length;
   const logsInRange = includeSystem
     ? allLogsInRange
@@ -52,7 +71,13 @@ function computeWorkReport(rawStart, rawEnd, opts) {
   const newContacts = (db.contacts || []).filter((x) => inRange(x.createdAt)).length;
   const newCommunities = (db.communities || []).filter((x) => inRange(x.createdAt)).length;
 
-  const priceChanges = (db.priceHistory || []).filter((x) => inRange(x.changedAt || x.date || x.createdAt));
+  // v1.1.5：報表調價僅保留「個人案（source === '個人'）」，排除公司案／配案之總表同步調價
+  const priceChanges = (db.priceHistory || []).filter((x) => {
+    if (!inRange(x.changedAt || x.date || x.createdAt)) return false;
+    const lst = getListing(x.listingId);
+    if (lst) return lst.source === '個人';
+    return !/總表同步/.test(String(x.reason || ''));
+  });
   const offers = (db.offerHistory || []).filter((x) => inRange(x.date || x.createdAt));
   const closedListings = (db.listings || []).filter((x) => x.status === '已成交' && inRange(x.closedDate || x.updatedAt));
   const closedVolume = closedListings.reduce((sum, l) => sum + (Number(l.closedPrice) || Number(l.priceAsk) || 0), 0);
