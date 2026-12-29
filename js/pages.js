@@ -789,36 +789,47 @@ function formatDynamicMarketDateSpan(startRaw, endRaw) {
   return `${startYM} ～ ${endLabel}`;
 }
 
+function formatMarketDateClean(raw) {
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const p = parseMarketDateParts(raw);
+  if (!p) return String(raw || '').trim();
+  return p.day ? `${p.year}/${pad2(p.month)}/${pad2(p.day)}` : `${p.year}/${pad2(p.month)}`;
+}
+
 function formatMarketRefWindowLabel(data, distData) {
   if (!data || typeof data !== 'object') return '';
 
   const pickActualPeriod = (obj) => {
     if (!obj || typeof obj !== 'object') return '';
-    // 1) 明確的起迄日期物件（{ start/from/min, end/to/max }）
+    // 1) 明確的成交起迄日期物件
     const rangeObjs = [obj.tradeDateRange, obj.dataRange, obj.periodRange, typeof obj.dateRange === 'object' ? obj.dateRange : null];
     for (const ro of rangeObjs) {
       if (!ro || typeof ro !== 'object') continue;
-      const s = String(ro.start || ro.from || ro.min || '').trim();
-      const e = String(ro.end || ro.to || ro.max || '').trim();
+      const s = String(ro.oldest || ro.earliest || ro.first || ro.start || ro.from || ro.min || '').trim();
+      const e = String(ro.latest || ro.last || ro.end || ro.to || ro.max || '').trim();
       if (s && e) return formatDynamicMarketDateSpan(s, e);
-      if (s || e) return s || e;
+      if (s || e) return formatMarketDateClean(s || e);
     }
-    // 2) 明確的起迄日期成對欄位
+    // 2) 明確的成交起迄日期成對欄位
     const pairKeys = [
-      ['dataStartDate', 'dataEndDate'],
+      ['oldestTradeDate', 'latestTradeDate'],
+      ['earliestTradeDate', 'latestTradeDate'],
+      ['firstTradeDate', 'lastTradeDate'],
       ['tradeDateMin', 'tradeDateMax'],
       ['minTradeDate', 'maxTradeDate'],
+      ['dataStartDate', 'dataEndDate'],
       ['startDate', 'endDate'],
+      ['minDate', 'maxDate'],
       ['dateFrom', 'dateTo'],
     ];
     for (const [k1, k2] of pairKeys) {
       const s = String(obj[k1] || '').trim();
       const e = String(obj[k2] || '').trim();
       if (s && e) return formatDynamicMarketDateSpan(s, e);
-      if (s || e) return s || e;
+      if (s || e) return formatMarketDateClean(s || e);
     }
-    // 3) 明確的期間／批次回傳字串（若含兩個可解析日期則同樣套用半年門檻規則）
-    const strKeys = ['dataPeriod', 'refPeriod', 'sourcePeriod', 'tradePeriod', 'period', 'releasePeriod', 'batch', 'week'];
+    // 3) 明確的期間字串（若含兩個可解析日期則套用半年門檻規則）
+    const strKeys = ['tradePeriod', 'dataPeriod', 'refPeriod', 'sourcePeriod', 'period', 'releasePeriod', 'batch', 'week'];
     for (const k of strKeys) {
       const v = String(obj[k] || '').trim();
       if (!v) continue;
@@ -832,26 +843,22 @@ function formatMarketRefWindowLabel(data, distData) {
       if (tokens && tokens.length >= 2) return formatDynamicMarketDateSpan(tokens[0], tokens[tokens.length - 1]);
       return v;
     }
-    // 4) 單一實際資料日期欄位
-    const singleKeys = ['dataDate', 'asOfDate', 'releaseDate', 'batchDate', 'snapshotDate'];
+    // 4) 單一實際成交／資料日期欄位
+    const singleKeys = ['latestTradeDate', 'lastTradeDate', 'dataDate', 'asOfDate', 'releaseDate', 'batchDate', 'snapshotDate'];
     for (const k of singleKeys) {
       const v = String(obj[k] || '').trim();
-      if (v) return v;
+      if (v) return formatMarketDateClean(v);
     }
     return '';
   };
 
-  // 優先採用該區域本身帶有的實際日期區間，其次採用全檔頂層實際日期區間
+  // 優先採用該區域本身帶有的實際成交起迄日期，其次採用全檔頂層實際成交起迄日期
   const actual = pickActualPeriod(distData) || pickActualPeriod(data);
   if (actual) return actual;
 
-  // 若 JSON 未提供實際起迄日期，絕不以 windowMonths 腦補「近 6 個月」，改照實呈現來源與彙整日期
-  const srcName = String(data.source || data.engine || '').trim();
+  // 若 market-summary.json 尚未提供成交日期欄位，簡潔顯示現有資料日期（不顯示引擎版號與「彙整」字樣）
   const up = String(data.updatedAt || '').trim();
-  if (srcName) return up ? `${srcName}（${up} 彙整）` : srcName;
-  const ver = String(data.version || '').trim();
-  if (ver) return up ? `V${ver.replace(/^v/i, '')}（${up} 彙整）` : `V${ver.replace(/^v/i, '')}`;
-  return up ? `${up} 彙整資料` : '';
+  return up ? formatMarketDateClean(up) : '';
 }
 
 function getNormalizedCitiesMap(marketData) {
