@@ -634,7 +634,7 @@ document.getElementById('file-import').onchange = (e) => {
 //        printf '%s' '你的新密碼' | sha256sum
 // 2. 打開 Git 儲存庫的 js/report.js，將下方 CRM_GATE_SHA256 替換為新的 64 碼雜湊值並 Commit 推送即可。
 // 3. 預設初始密碼為：cclin2026（建議部署後立即依上述步驟替換為你自己的密碼；若設為空字串 '' 則停用密碼鎖）。
-const CRM_GATE_SHA256 = '138760f454f05c6f88290cb9cd745530ddb4ae676d27c6a57b6c3ef3bf8fc4e9';
+const CRM_GATE_SHA256 = '228a863a9bfefdc2743b25a94c51f079b77c20461bf89bc213e25f31c6c61bc9';
 const CRM_GATE_TRUST_KEY = 'cclin_crm_device_trusted';
 const CRM_GATE_SESSION_KEY = 'cclin_crm_session_unlocked';
 
