@@ -3820,10 +3820,10 @@ function openDataModal() {
           <div class="font-bold text-sm text-[var(--primary)]">☁ Google 硬碟雙重保護</div>
           <span class="px-2 py-0.5 rounded-full text-xs font-bold ${configured ? 'tint-success' : 'tint-muted'}">${configured ? '已設定雲端' : '尚未連線'}</span>
         </div>
-        <div class="text-xs text-[var(--muted-foreground)] leading-relaxed space-y-0.5">
-          <div>① 即時雲端資料庫</div>
-          <div>② 永久存檔快照＋自動備份</div>
-          <div>密鑰僅存於此裝置本機</div>
+        <div class="text-xs leading-relaxed space-y-0.5">
+          <div class="font-bold text-[var(--foreground)]">① 即時雲端資料庫</div>
+          <div class="font-bold text-[var(--foreground)]">② 永久存檔快照＋自動備份</div>
+          <div class="text-[11px] text-[var(--muted-foreground)]">密鑰僅存於此裝置本機</div>
         </div>
 
         <div class="space-y-2">
@@ -3864,10 +3864,7 @@ function openDataModal() {
             <span>上次同步：<b>${esc(cloudCfg.lastCloudSyncAt || '尚未同步')}</b></span>
             <span>上次備份：<b>${esc(cloudCfg.lastWeeklyBackupAt || '尚未建立')}</b></span>
           </div>
-          <div class="flex flex-wrap gap-x-3 gap-y-0.5">
-            <span>總表同步：<b>${esc(cloudCfg.lastMasterSyncAt || '尚未同步')}</b></span>
-            <span id="c-next-backup-note" class="${cloudCfg.weeklyBackup && nextBackupDate ? '' : 'hidden'}">下次備份：<b>${esc(nextBackupDate)} 00:00</b></span>
-          </div>
+          <div id="c-next-backup-note" class="${cloudCfg.weeklyBackup && nextBackupDate ? '' : 'hidden'}">下次備份：<b>${esc(nextBackupDate)} 00:00</b></div>
         </div>
 
         <div class="grid grid-cols-2 gap-1.5">
@@ -3875,9 +3872,12 @@ function openDataModal() {
           <button type="button" id="btn-cloud-pull" class="py-2.5 rounded-xl text-xs font-bold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">⬇ 雲端載入</button>
         </div>
         <button type="button" id="btn-cloud-snap-mgr" class="w-full py-2.5 rounded-xl text-xs font-bold btn-accent">📦 存檔管理</button>
-        <button type="button" id="btn-open-master-sync-in-cloud" class="w-full py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">
-          📥 同步共用總表
-        </button>
+        <div class="space-y-1">
+          <button type="button" id="btn-open-master-sync-in-cloud" class="w-full py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">
+            📥 同步共用總表
+          </button>
+          <div class="text-right text-[11px] text-[var(--muted-foreground)] pr-1">總表同步：<b>${esc(cloudCfg.lastMasterSyncAt || '尚未同步')}</b></div>
+        </div>
         <button type="button" id="btn-sync-gcal-all" class="w-full py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">
           📆 手動更新「CRM 待辦」行事曆
         </button>
