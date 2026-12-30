@@ -3772,6 +3772,32 @@ function openDataCalibrationModal() {
   };
 }
 
+function openCloudSnapshotManagerModal() {
+  const configured = isCloudConfigured();
+  openModal(`
+    <div class="space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-base">📦 存檔管理</h3>
+        <button id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)]">✕</button>
+      </div>
+      ${!configured ? `
+        <div class="p-3 rounded-xl tint-warning border border-warning-soft text-xs">
+          尚未設定雲端連線，請先填寫 Google Apps Script 與存取密鑰並點「儲存執行」。
+        </div>
+      ` : ''}
+      <div class="space-y-2">
+        <button type="button" id="snap-mgr-save" class="w-full py-3 rounded-xl text-sm font-bold btn-accent">📦 手動存檔</button>
+        <button type="button" id="snap-mgr-load" class="w-full py-3 rounded-xl text-sm font-bold border border-primary-soft bg-[var(--card)] text-[var(--primary)] hover:bg-[var(--primary-light)]">📂 手動載入</button>
+      </div>
+      <button type="button" id="snap-mgr-back" class="w-full py-2 rounded-xl text-xs font-semibold border border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:border-[var(--primary)]">← 返回雲端同步與備份中心</button>
+    </div>
+  `);
+  document.getElementById('m-close').onclick = closeModal;
+  document.getElementById('snap-mgr-back').onclick = openDataModal;
+  document.getElementById('snap-mgr-save').onclick = openManualSnapshotModal;
+  document.getElementById('snap-mgr-load').onclick = openCloudSnapshotsModal;
+}
+
 function openDataModal() {
   const configured = isCloudConfigured();
   const cycleDays = getBackupCycleDays();
@@ -3812,6 +3838,7 @@ function openDataModal() {
             </div>
             <input id="c-token" type="password" autocomplete="off" placeholder="輸入或產生存取密鑰" value="${esc(cloudCfg.token)}" />
           </div>
+          <button type="button" id="btn-cloud-save-test" class="w-full py-2.5 rounded-xl text-xs font-bold btn-primary">儲存執行</button>
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 text-xs">
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none whitespace-nowrap">
               <input id="c-auto" type="checkbox" class="w-auto accent-[var(--primary)]" ${cloudCfg.autoSync ? 'checked' : ''} />
@@ -3843,15 +3870,11 @@ function openDataModal() {
           </div>
         </div>
 
-        <div class="grid grid-cols-3 gap-1.5">
-          <button type="button" id="btn-cloud-save-test" class="py-2 rounded-xl text-xs font-bold btn-primary">儲存執行</button>
-          <button type="button" id="btn-cloud-push" class="py-2 rounded-xl text-xs font-bold tint-primary border border-primary-soft">⬆ 上傳</button>
-          <button type="button" id="btn-cloud-pull" class="py-2 rounded-xl text-xs font-bold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">⬇ 載入</button>
-        </div>
         <div class="grid grid-cols-2 gap-1.5">
-          <button type="button" id="btn-cloud-snap" class="py-2.5 rounded-xl text-xs font-bold btn-accent">📦 手動存檔</button>
-          <button type="button" id="btn-cloud-list-snaps" class="py-2.5 rounded-xl text-xs font-bold border border-primary-soft bg-[var(--card)] text-[var(--primary)] hover:bg-[var(--primary-light)]">📂 手動載入</button>
+          <button type="button" id="btn-cloud-push" class="py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft">⬆ 雲端上傳</button>
+          <button type="button" id="btn-cloud-pull" class="py-2.5 rounded-xl text-xs font-bold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">⬇ 雲端載入</button>
         </div>
+        <button type="button" id="btn-cloud-snap-mgr" class="w-full py-2.5 rounded-xl text-xs font-bold btn-accent">📦 存檔管理</button>
         <button type="button" id="btn-open-master-sync-in-cloud" class="w-full py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">
           📥 同步共用總表
         </button>
@@ -4053,13 +4076,9 @@ function openDataModal() {
     syncCfgFromInputs();
     await cloudPull({ silent: false });
   };
-  document.getElementById('btn-cloud-snap').onclick = () => {
+  document.getElementById('btn-cloud-snap-mgr').onclick = () => {
     syncCfgFromInputs();
-    openManualSnapshotModal();
-  };
-  document.getElementById('btn-cloud-list-snaps').onclick = () => {
-    syncCfgFromInputs();
-    openCloudSnapshotsModal();
+    openCloudSnapshotManagerModal();
   };
   document.getElementById('btn-open-master-sync-in-cloud').onclick = () => {
     syncCfgFromInputs();
