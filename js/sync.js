@@ -4008,7 +4008,7 @@ function openDataModal() {
         </div>
         <div class="flex justify-between items-center gap-2">
           <span class="text-xs text-[var(--muted-foreground)]">清除驗證</span>
-          <button type="button" id="btn-lock-device" class="min-w-[136px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1 border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:border-[var(--primary)] hover:bg-[var(--primary-light)] shrink-0 whitespace-nowrap">🔒 鎖定此設備</button>
+          <button type="button" id="btn-lock-device" class="min-w-[136px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1 border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:border-[var(--primary)] hover:bg-[var(--primary-light)] shrink-0 whitespace-nowrap">🔒 鎖定目前設備</button>
         </div>
       </div>
     </div>
