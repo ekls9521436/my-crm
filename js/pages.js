@@ -2247,6 +2247,10 @@ function renderMarketCalculatorBody(engineReady) {
       const priceInsight = isExcluded
         ? null
         : calcUnitPriceDiffInsight(target.price, target.size, target.district, target.buildingType, marketSandbox.data);
+      const adviceAnchors = isExcluded
+        ? null
+        : calcMarketPriceAdviceAnchors(target.size, target.district, target.buildingType, marketSandbox.data, Boolean(target.isRental));
+      const adviceHtml = renderMarketPriceAdviceCards(adviceAnchors);
       const compositeHtml = isExcluded ? '' : renderMarketPropCompositeSummary(target, marketSandbox.data);
       const highAgeHtml = isExcluded ? '' : renderHighAgePracticalTip(dynAge);
 
@@ -2271,6 +2275,7 @@ function renderMarketCalculatorBody(engineReady) {
                 : renderUnitPriceDiffBanner(priceInsight)}
             </div>
           </div>
+          ${adviceHtml}
           ${compositeHtml}
           ${highAgeHtml}
         </div>
@@ -2373,8 +2378,8 @@ function renderMarketCalculatorBody(engineReady) {
         <button type="button" id="btn-market-calc" class="px-3.5 py-1.5 rounded-lg text-xs font-bold btn-primary whitespace-nowrap">🔍 更新分析</button>
       </div>
 
-      <div id="market-sandbox-result">
-        ${renderMarketAnalysisReport(pTarget, marketSandbox.data)}
+      <div id="market-sandbox-result" class="space-y-3">
+        ${renderMarketSandboxAnalysisWithAdvice(pTarget, marketSandbox.data)}
       </div>
 
       <div class="p-3.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5">
@@ -2759,6 +2764,15 @@ function renderMarketPriceAdviceCards(anchors) {
       </div>
     </div>
   `;
+}
+
+function renderMarketSandboxAnalysisWithAdvice(target, marketData) {
+  const reportHtml = renderMarketAnalysisReport(target, marketData);
+  const errs = validateMarketSandboxInput(target);
+  if (errs.length) return reportHtml;
+  const anchors = calcMarketPriceAdviceAnchors(target?.size, target?.district, target?.buildingType, marketData, Boolean(target?.isRental));
+  const adviceHtml = renderMarketPriceAdviceCards(anchors);
+  return `${adviceHtml}${reportHtml}`;
 }
 
 function buildMarketSharePayload(scope, area, caseMode, includePriceAdvice = false) {
@@ -6997,7 +7011,7 @@ function bindEvents() {
       const validationErrors = validateMarketSandboxInput(target);
       const box = document.getElementById('market-sandbox-result');
       if (box) {
-        box.innerHTML = renderMarketAnalysisReport(target, marketSandbox.data);
+        box.innerHTML = renderMarketSandboxAnalysisWithAdvice(target, marketSandbox.data);
       } else {
         render();
       }
