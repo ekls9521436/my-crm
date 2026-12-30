@@ -3915,18 +3915,18 @@ function openDataModal() {
         <button id="btn-import" class="w-full py-2 rounded-xl text-xs font-bold border border-[var(--border)] hover:border-[var(--primary)]">匯入備份檔 (.json)</button>
       </div>
 
-      <div class="pt-2 border-t border-[var(--card-border)] space-y-2">
-        <div class="flex justify-between items-center">
+      <div class="pt-2.5 border-t border-[var(--card-border)] space-y-2">
+        <div class="flex justify-between items-center gap-2">
           <span class="text-xs text-[var(--muted-foreground)]">清空全部</span>
-          <button id="btn-clear-all" class="px-2.5 py-1 text-xs font-bold btn-danger-outline">清空全部資料</button>
+          <button id="btn-clear-all" class="min-w-[136px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1 btn-danger-outline shrink-0 whitespace-nowrap">🗑️ 清空全部資料</button>
         </div>
-        <div class="flex justify-between items-center">
-          <span class="text-xs text-[var(--muted-foreground)]">示範資料庫</span>
-          <button id="btn-reset" class="text-xs font-semibold text-[var(--primary)] hover:underline">還原預設範例</button>
+        <div class="flex justify-between items-center gap-2">
+          <span class="text-xs text-[var(--muted-foreground)]">示範資料</span>
+          <button id="btn-reset" class="min-w-[136px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1 border border-primary-soft bg-[var(--card)] text-[var(--primary)] hover:bg-[var(--primary-light)] shrink-0 whitespace-nowrap">♻️ 還原預設範例</button>
         </div>
-        <div class="pt-2 border-t border-[var(--card-border)] flex justify-between items-center gap-2">
-          <span class="text-xs text-[var(--muted-foreground)]">清除本機密碼驗證</span>
-          <button type="button" id="btn-lock-device" class="px-3 py-1.5 rounded-xl text-xs font-bold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] hover:bg-[var(--primary-light)] text-[var(--foreground)] shrink-0 whitespace-nowrap">🔒 鎖定此設備</button>
+        <div class="flex justify-between items-center gap-2">
+          <span class="text-xs text-[var(--muted-foreground)]">清除驗證</span>
+          <button type="button" id="btn-lock-device" class="min-w-[136px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1 border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:border-[var(--primary)] hover:bg-[var(--primary-light)] shrink-0 whitespace-nowrap">🔒 鎖定此設備</button>
         </div>
       </div>
     </div>
