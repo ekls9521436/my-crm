@@ -1100,6 +1100,7 @@ function getDefaultCloudCfg() {
     token: '',
     autoSync: true,
     weeklyBackup: true,
+    backupCycleDays: 7,
     lastCloudSyncAt: '',
     lastCloudRev: 0,
     lastWeeklyBackupAt: '',
@@ -2542,18 +2543,47 @@ async function cloudSnapshotBackup(kind = 'manual', { silent = false, label = ''
   }
 }
 
+const BACKUP_CYCLE_OPTIONS = [
+  { days: 1, label: '1天' },
+  { days: 7, label: '7天' },
+  { days: 30, label: '1月' },
+];
+
+function getBackupCycleDays() {
+  const d = Number(cloudCfg.backupCycleDays);
+  return [1, 7, 30].includes(d) ? d : 7;
+}
+
+function getBackupCycleLabel(days = getBackupCycleDays()) {
+  const found = BACKUP_CYCLE_OPTIONS.find((opt) => opt.days === Number(days));
+  return found ? found.label : '7天';
+}
+
+function getNextAutoBackupDateStr() {
+  if (!cloudCfg.lastWeeklyBackupAt) return '';
+  const d = new Date(cloudCfg.lastWeeklyBackupAt + 'T00:00:00');
+  if (isNaN(d.getTime())) return '';
+  d.setDate(d.getDate() + getBackupCycleDays());
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function isWeeklyBackupDue() {
   if (!isCloudConfigured() || !cloudCfg.weeklyBackup) return false;
   if (!cloudCfg.lastWeeklyBackupAt) return true;
+  const cycleDays = getBackupCycleDays();
+  // diffDaysFromToday 以本地 00:00 為基準；當今天 >= 上次日期 A + X 天（即 diff <= -X）視為已到 A+X 日 00:00
   const diff = diffDaysFromToday(cloudCfg.lastWeeklyBackupAt);
-  return diff === null || diff <= -7;
+  return diff === null || diff <= -cycleDays;
 }
 
 async function maybeRunWeeklyCloudBackup() {
   if (!isWeeklyBackupDue()) return false;
   const res = await cloudSnapshotBackup('weekly', { silent: true });
   if (res && res.ok) {
-    showToast(`☁ 已自動完成每週雲端快照備份 (${todayStr()})`);
+    showToast(`☁ 已自動完成定期雲端備份（${getBackupCycleLabel()}｜${todayStr()}）`);
     return true;
   }
   return false;
@@ -3744,10 +3774,12 @@ function openDataCalibrationModal() {
 
 function openDataModal() {
   const configured = isCloudConfigured();
+  const cycleDays = getBackupCycleDays();
+  const nextBackupDate = getNextAutoBackupDateStr();
   openModal(`
     <div class="space-y-4">
       <div class="flex items-center justify-between">
-        <h3 class="font-bold text-base">☁ 雲端同步（Google 硬碟）與備份中心</h3>
+        <h3 class="font-bold text-base">☁ 雲端同步與備份中心</h3>
         <button id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)]">✕</button>
       </div>
 
@@ -3756,72 +3788,81 @@ function openDataModal() {
         <div>互動 <b>${db.activityLogs.length}</b> · 提醒 <b>${db.reminders.length}</b> · 開發信 <b>${db.letterHistory.length}</b> · 調價 <b>${db.priceHistory.length}</b> · 斡旋 <b>${db.offerHistory.length}</b></div>
       </div>
 
-      <!-- Section 1: Google Drive Cloud Database & Weekly Backup -->
+      <!-- Section 1: Google Drive Cloud Database & Scheduled Backup -->
       <div class="p-3.5 rounded-2xl border border-primary-soft bg-[var(--primary-light)]/40 space-y-3">
         <div class="flex items-center justify-between gap-2">
           <div class="font-bold text-sm text-[var(--primary)]">☁ Google 硬碟雙重保護</div>
           <span class="px-2 py-0.5 rounded-full text-xs font-bold ${configured ? 'tint-success' : 'tint-muted'}">${configured ? '已設定雲端' : '尚未連線'}</span>
         </div>
-        <div class="text-xs text-[var(--muted-foreground)] leading-relaxed">
-          ① <b>即時雲端資料庫</b>：自動同步到 Google 硬碟（含跨裝置防覆蓋保護）。<br/>
-          ② <b>永久鎖檔快照＋每週自動備份</b>：支援自訂命名與 🔒 永久存檔，可一鍵從雲端選取還原。密鑰僅存於此裝置本機。
+        <div class="text-xs text-[var(--muted-foreground)] leading-relaxed space-y-0.5">
+          <div>① 即時雲端資料庫</div>
+          <div>② 永久存檔快照＋自動備份</div>
+          <div>密鑰僅存於此裝置本機</div>
         </div>
 
         <div class="space-y-2">
           <label class="text-xs space-y-1 block">
-            <span class="font-semibold text-[var(--foreground)]">Google Apps Script 網頁應用程式網址 </span>
-            <input id="c-url" type="url" placeholder="https://script.google.com/macros/s/....../exec" value="${esc(cloudCfg.url)}" />
+            <span class="font-semibold text-[var(--foreground)]">Google Apps Script</span>
+            <input id="c-url" type="password" autocomplete="off" placeholder="https://script.google.com/macros/s/....../exec" value="${esc(cloudCfg.url)}" />
           </label>
           <div class="space-y-1">
             <div class="flex items-center justify-between">
-              <span class="text-xs font-semibold text-[var(--foreground)]">專屬存取密鑰 </span>
+              <span class="text-xs font-semibold text-[var(--foreground)]">存取密鑰</span>
               <button type="button" id="btn-gen-token" class="text-xs font-semibold text-[var(--primary)] hover:underline">🎲 產生隨機密鑰</button>
             </div>
-            <input id="c-token" type="password" autocomplete="off" placeholder="輸入或產生一組你自己的密碼（需與 GAS 腳本相同）" value="${esc(cloudCfg.token)}" />
+            <input id="c-token" type="password" autocomplete="off" placeholder="輸入或產生存取密鑰" value="${esc(cloudCfg.token)}" />
           </div>
-          <div class="flex flex-wrap gap-4 pt-1 text-xs">
-            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 text-xs">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none whitespace-nowrap">
               <input id="c-auto" type="checkbox" class="w-auto accent-[var(--primary)]" ${cloudCfg.autoSync ? 'checked' : ''} />
-              <span>自動即時同步</span>
+              <span>自動更新</span>
             </label>
-            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none whitespace-nowrap">
               <input id="c-weekly" type="checkbox" class="w-auto accent-[var(--primary)]" ${cloudCfg.weeklyBackup ? 'checked' : ''} />
-              <span>雲端快照（每 7 天）</span>
+              <span>雲端存檔</span>
             </label>
+            <div id="c-cycle-group" class="inline-flex items-center gap-2.5 ${cloudCfg.weeklyBackup ? '' : 'opacity-45'}">
+              ${BACKUP_CYCLE_OPTIONS.map((opt) => `
+                <label class="inline-flex items-center gap-1 cursor-pointer select-none whitespace-nowrap">
+                  <input type="radio" name="c-backup-cycle" value="${opt.days}" class="w-auto accent-[var(--primary)]" ${cycleDays === opt.days ? 'checked' : ''} ${cloudCfg.weeklyBackup ? '' : 'disabled'} />
+                  <span>${opt.label}</span>
+                </label>
+              `).join('')}
+            </div>
           </div>
         </div>
 
-        <div class="text-xs text-[var(--muted-foreground)] flex flex-wrap gap-x-3 gap-y-1">
-          <span>上次即時同步：<b>${esc(cloudCfg.lastCloudSyncAt || '尚未同步')}</b></span>
-          <span>上次每週備份：<b>${esc(cloudCfg.lastWeeklyBackupAt || '尚未建立')}</b></span>
-          <span>上次總表同步：<b>${esc(cloudCfg.lastMasterSyncAt || '尚未同步')}</b></span>
+        <div class="text-xs text-[var(--muted-foreground)] space-y-0.5">
+          <div class="flex flex-wrap gap-x-3 gap-y-0.5">
+            <span>上次同步：<b>${esc(cloudCfg.lastCloudSyncAt || '尚未同步')}</b></span>
+            <span>上次備份：<b>${esc(cloudCfg.lastWeeklyBackupAt || '尚未建立')}</b></span>
+          </div>
+          <div class="flex flex-wrap gap-x-3 gap-y-0.5">
+            <span>總表同步：<b>${esc(cloudCfg.lastMasterSyncAt || '尚未同步')}</b></span>
+            <span id="c-next-backup-note" class="${cloudCfg.weeklyBackup && nextBackupDate ? '' : 'hidden'}">下次備份：<b>${esc(nextBackupDate)} 00:00</b></span>
+          </div>
         </div>
 
         <div class="grid grid-cols-3 gap-1.5">
-          <button type="button" id="btn-cloud-save-test" class="py-2 rounded-xl text-xs font-bold btn-primary">儲存並測試</button>
-          <button type="button" id="btn-cloud-push" class="py-2 rounded-xl text-xs font-bold tint-primary border border-primary-soft">⬆ 立即上傳</button>
-          <button type="button" id="btn-cloud-pull" class="py-2 rounded-xl text-xs font-bold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">⬇ 雲端下載</button>
+          <button type="button" id="btn-cloud-save-test" class="py-2 rounded-xl text-xs font-bold btn-primary">儲存執行</button>
+          <button type="button" id="btn-cloud-push" class="py-2 rounded-xl text-xs font-bold tint-primary border border-primary-soft">⬆ 上傳</button>
+          <button type="button" id="btn-cloud-pull" class="py-2 rounded-xl text-xs font-bold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">⬇ 載入</button>
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-          <button type="button" id="btn-cloud-snap" class="py-2.5 rounded-xl text-xs font-bold btn-accent">📦 手動快照（永久存檔）</button>
-          <button type="button" id="btn-cloud-list-snaps" class="py-2.5 rounded-xl text-xs font-bold border border-primary-soft bg-[var(--card)] text-[var(--primary)] hover:bg-[var(--primary-light)]">📂 載入雲端快照</button>
+        <div class="grid grid-cols-2 gap-1.5">
+          <button type="button" id="btn-cloud-snap" class="py-2.5 rounded-xl text-xs font-bold btn-accent">📦 手動存檔</button>
+          <button type="button" id="btn-cloud-list-snaps" class="py-2.5 rounded-xl text-xs font-bold border border-primary-soft bg-[var(--card)] text-[var(--primary)] hover:bg-[var(--primary-light)]">📂 手動載入</button>
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-          <button type="button" id="btn-open-master-sync-in-cloud" class="py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">
-            📥 從共用總表同步
-          </button>
-          <button type="button" id="btn-data-calibration" class="py-2.5 rounded-xl text-xs font-bold tint-success border border-primary-soft hover:bg-[var(--accent)] hover:text-white">
-            🛠 資料校正
-          </button>
-        </div>
+        <button type="button" id="btn-open-master-sync-in-cloud" class="w-full py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">
+          📥 同步共用總表
+        </button>
         <button type="button" id="btn-sync-gcal-all" class="w-full py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">
-          📆 同步全「CRM 待辦」行事曆
+          📆 手動更新「CRM 待辦」行事曆
         </button>
         <div id="cloud-test-msg" class="hidden text-xs p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)]"></div>
 
         <!-- Collapsible Setup Guide + Copyable GAS Code -->
         <details class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 text-xs">
-          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">📖 GAS 設定與 v1.1.6 升級教學（CRM 待辦副行事曆＋簡報分享連結＋鎖檔快照）</summary>
+          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">GAS設定與v1.1.6升級教學</summary>
           <div class="mt-2.5 space-y-2 text-[var(--muted-foreground)] leading-relaxed">
             <div class="p-2.5 rounded-lg tint-warning border border-warning-soft text-[var(--foreground)]">
               <b>⚠ v1.1.6 升級提醒：</b>啟用跨裝置「📽 簡報分享連結」與獨立「📆 CRM 待辦」副行事曆自動同步，請<b>重新複製下方最新版 <code>Code.gs</code></b>，並在 Apps Script 執行「<b>部署 → 管理部署作業 → 建立新版本</b>」（原本網址不變，無需重填；若已部署 v1.1.2 以上版本則完全相容免重貼）。
@@ -3831,7 +3872,7 @@ function openDataModal() {
               <li><b>確認服務（總表同步專用）</b>：左側選單「<b>服務 +</b>」已新增「<b>Drive API</b>」（v2 或 v3 皆可）。</li>
               <li>清空 <code>Code.gs</code>，按下方「<b>📋 一鍵複製 GAS 腳本 v1.1.6</b>」貼上並按 <code>Ctrl+S</code> 存檔（已自動帶入你的密鑰）。</li>
               <li>點右上「<b>部署 → 管理部署作業 → 點鉛筆編輯 → 版本選「建立新版本」→ 部署</b>」（首次啟用日曆會跳出 Google 日曆授權確認，請點允許）。</li>
-              <li>回到上方按「<b>儲存並測試</b>」，看到 <code>CRM 待辦副行事曆同步已就緒 ✓</code> 即可使用！</li>
+              <li>回到上方按「<b>儲存執行</b>」，看到 <code>CRM 待辦副行事曆同步已就緒 ✓</code> 即可使用！</li>
             </ol>
             <div class="flex justify-end">
               <button type="button" id="btn-copy-gas" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">📋 一鍵複製 GAS 腳本 v1.1.6（自動帶入密鑰）</button>
@@ -3843,29 +3884,25 @@ function openDataModal() {
 
       <!-- Section 2: Local JSON Backup & Import -->
       <div class="space-y-2.5 pt-1">
-        <div class="font-bold text-sm text-[var(--foreground)]">💾 本機 JSON 檔案備份與匯入</div>
-        <div class="text-xs text-[var(--muted-foreground)] leading-relaxed">
-          匯入前會執行 <b>12 表結構與唯一 ID 驗證</b>；亦相容舊版 <code>ZhongshanCRMApp</code> <code>.json</code>。驗證失敗時不會覆蓋現有資料。
+        <div class="font-bold text-sm text-[var(--foreground)]">💾 離線檔案備份與匯入</div>
+        <div class="grid grid-cols-2 gap-2">
+          <button id="btn-export" class="py-2.5 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">匯出完整備份</button>
+          <button id="btn-export-safe" class="py-2.5 rounded-xl text-xs font-bold tint-success border border-[var(--border)]">匯出去敏版</button>
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <button id="btn-export" class="py-2.5 rounded-xl text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">匯出完整私密備份 (.json)</button>
-          <button id="btn-export-safe" class="py-2.5 rounded-xl text-xs font-bold tint-success border border-[var(--border)]">匯出對外去敏版 (.json)</button>
-          <button id="btn-import" class="py-2.5 rounded-xl text-xs font-bold border border-[var(--border)] hover:border-[var(--primary)] sm:col-span-2">匯入舊版 / v1.0 (.json)</button>
-        </div>
-        <div class="text-xs text-[var(--muted-foreground)]">對外去敏版強制排除：<code>priceBottom</code>（含來源／可信度）、屋主個資、<code>acquiredNote</code>、<code>activityLogs</code>、<code>offerHistory</code>。雲端密鑰亦永不寫入任何匯出檔。</div>
+        <button id="btn-import" class="w-full py-2 rounded-xl text-xs font-bold border border-[var(--border)] hover:border-[var(--primary)]">匯入備份檔 (.json)</button>
       </div>
 
       <div class="pt-2 border-t border-[var(--card-border)] space-y-2">
         <div class="flex justify-between items-center">
-          <span class="text-xs text-[var(--muted-foreground)]">清空全部 12 張表（從空白開始正式建檔）</span>
+          <span class="text-xs text-[var(--muted-foreground)]">清空全部</span>
           <button id="btn-clear-all" class="px-2.5 py-1 text-xs font-bold btn-danger-outline">清空全部資料</button>
         </div>
         <div class="flex justify-between items-center">
-          <span class="text-xs text-[var(--muted-foreground)]">重置為 v1.1.6 示範資料庫</span>
+          <span class="text-xs text-[var(--muted-foreground)]">示範資料庫</span>
           <button id="btn-reset" class="text-xs font-semibold text-[var(--primary)] hover:underline">還原預設範例</button>
         </div>
         <div class="pt-2 border-t border-[var(--card-border)] flex justify-between items-center gap-2">
-          <span class="text-xs text-[var(--muted-foreground)]">清除本機密碼驗證（下次開啟需重新輸入密碼）</span>
+          <span class="text-xs text-[var(--muted-foreground)]">清除本機密碼驗證</span>
           <button type="button" id="btn-lock-device" class="px-3 py-1.5 rounded-xl text-xs font-bold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] hover:bg-[var(--primary-light)] text-[var(--foreground)] shrink-0 whitespace-nowrap">🔒 鎖定此設備</button>
         </div>
       </div>
@@ -3876,6 +3913,9 @@ function openDataModal() {
   const tokEl = document.getElementById('c-token');
   const autoEl = document.getElementById('c-auto');
   const weeklyEl = document.getElementById('c-weekly');
+  const cycleGroupEl = document.getElementById('c-cycle-group');
+  const cycleRadios = document.querySelectorAll('input[name="c-backup-cycle"]');
+  const nextBackupNoteEl = document.getElementById('c-next-backup-note');
   const gasPre = document.getElementById('gas-code-preview');
   const testMsgEl = document.getElementById('cloud-test-msg');
 
@@ -3885,14 +3925,45 @@ function openDataModal() {
   refreshGasPreview();
   tokEl.oninput = refreshGasPreview;
 
+  const refreshCycleUI = () => {
+    const enabled = weeklyEl.checked;
+    if (cycleGroupEl) cycleGroupEl.classList.toggle('opacity-45', !enabled);
+    cycleRadios.forEach((r) => { r.disabled = !enabled; });
+    if (nextBackupNoteEl) {
+      const nextStr = getNextAutoBackupDateStr();
+      if (enabled && nextStr) {
+        nextBackupNoteEl.innerHTML = `下次備份：<b>${esc(nextStr)} 00:00</b>`;
+        nextBackupNoteEl.classList.remove('hidden');
+      } else {
+        nextBackupNoteEl.classList.add('hidden');
+      }
+    }
+  };
+
   const syncCfgFromInputs = () => {
     cloudCfg.url = urlEl.value.trim();
     cloudCfg.token = tokEl.value.trim();
     cloudCfg.autoSync = autoEl.checked;
     cloudCfg.weeklyBackup = weeklyEl.checked;
+    const checkedCycle = document.querySelector('input[name="c-backup-cycle"]:checked');
+    if (checkedCycle) cloudCfg.backupCycleDays = Number(checkedCycle.value) || 7;
     saveCloudCfg();
     updateSaveStatusUI();
   };
+
+  weeklyEl.onchange = () => {
+    syncCfgFromInputs();
+    refreshCycleUI();
+  };
+  autoEl.onchange = () => {
+    syncCfgFromInputs();
+  };
+  cycleRadios.forEach((r) => {
+    r.onchange = () => {
+      syncCfgFromInputs();
+      refreshCycleUI();
+    };
+  });
 
   document.getElementById('m-close').onclick = closeModal;
   document.getElementById('btn-sync-gcal-all').onclick = async () => {
@@ -3993,10 +4064,6 @@ function openDataModal() {
   document.getElementById('btn-open-master-sync-in-cloud').onclick = () => {
     syncCfgFromInputs();
     openMasterExcelSyncModal();
-  };
-  document.getElementById('btn-data-calibration').onclick = () => {
-    syncCfgFromInputs();
-    openDataCalibrationModal();
   };
 
   document.getElementById('btn-export').onclick = () => {
@@ -6503,6 +6570,12 @@ function openMasterExcelSyncModal() {
             ${isRunning ? '⏳ 正在透過 Google Drive API 轉換並讀取總表（約需 5~15 秒）...' : `📥 立即同步所選 ${selectedSheets.size} 個工作表`}
           </button>
         `}
+
+        <div class="pt-2 border-t border-[var(--card-border)]">
+          <button type="button" id="btn-data-calibration" class="w-full py-2.5 rounded-xl text-xs font-bold tint-success border border-primary-soft hover:bg-[var(--accent)] hover:text-white">
+            🛠 資料校正${pendingPersonalCount > 0 ? `（待校正 ${pendingPersonalCount} 筆）` : ''}
+          </button>
+        </div>
       </div>
     `);
 
@@ -6525,6 +6598,8 @@ function openMasterExcelSyncModal() {
     document.getElementById('m-close').onclick = closeModal;
     const goCloud = document.getElementById('ms-go-cloud');
     if (goCloud) goCloud.onclick = openDataModal;
+    const calBtn = document.getElementById('btn-data-calibration');
+    if (calBtn) calBtn.onclick = openDataCalibrationModal;
     const goListings = document.getElementById('ms-go-listings');
     if (goListings) goListings.onclick = () => {
       ui.tab = 'sales'; ui.salesSub = 'listing'; ui.mobileDetailOpen = false;
