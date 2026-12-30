@@ -1109,6 +1109,7 @@ function getDefaultCloudCfg() {
     masterSheets: ['中山區'],
     masterSource: '公司',
     lastMasterSyncAt: '',
+    lastCalendarSyncAt: '',
   };
 }
 
@@ -3528,16 +3529,14 @@ async function openCloudSnapshotsModal() {
     return;
   }
 
-  // Pin locked snapshots at the top, newest-first within each group
-  const sorted = [...backups].sort((a, b) => {
-    const la = a.locked ? 1 : 0;
-    const lb = b.locked ? 1 : 0;
-    if (la !== lb) return lb - la;
-    return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
-  });
+  // Default chronological order: newest-first across all snapshots
+  const sorted = [...backups].sort((a, b) => (
+    new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+  ));
 
   const lockedCount = sorted.filter((x) => x.locked).length;
   const regularCount = sorted.length - lockedCount;
+  let onlyLocked = false;
   let selectedId = sorted[0].id;
   let confirmArmedId = null;
 
@@ -3552,54 +3551,77 @@ async function openCloudSnapshotsModal() {
   };
 
   const renderSnapList = () => {
-    const picked = sorted.find((x) => x.id === selectedId) || sorted[0];
-    const pickedInfo = parseSnapshotDisplayInfo(picked.name);
+    const visible = onlyLocked ? sorted.filter((x) => x.locked) : sorted;
+    if (visible.length && !visible.some((x) => x.id === selectedId)) {
+      selectedId = visible[0].id;
+      confirmArmedId = null;
+    }
+    const picked = visible.find((x) => x.id === selectedId) || visible[0] || null;
+    const pickedInfo = picked ? parseSnapshotDisplayInfo(picked.name) : null;
     bodyEl.innerHTML = `
       <div class="flex flex-wrap items-center justify-between gap-2 text-xs bg-[var(--background)] border border-[var(--border)] px-3 py-2 rounded-xl">
-        <span>共 <b>${sorted.length}</b> 份雲端快照</span>
+        <span>共 <b>${visible.length}</b>${onlyLocked ? ` / ${sorted.length}` : ''} 份雲端快照</span>
         <div class="flex items-center gap-2">
-          <span class="px-2 py-0.5 rounded-full font-bold tint-warning">🔒 永久鎖檔 ${lockedCount}</span>
+          <button type="button" id="csnap-filter-locked" aria-pressed="${onlyLocked ? 'true' : 'false'}" class="px-2 py-0.5 rounded-full font-bold transition-all cursor-pointer ${onlyLocked ? 'tint-warning border border-[var(--warning)] ring-1 ring-[var(--warning)]' : 'tint-warning border border-transparent opacity-85 hover:opacity-100 hover:border-warning-soft'}">🔒 永久鎖檔 ${lockedCount}${onlyLocked ? ' ✓' : ''}</button>
           <span class="px-2 py-0.5 rounded-full font-semibold tint-muted">一般備份 ${regularCount}</span>
         </div>
       </div>
 
-      <div class="space-y-1.5 max-h-72 overflow-y-auto pr-1">
-        ${sorted.map((b) => {
-          const info = parseSnapshotDisplayInfo(b.name);
-          const active = b.id === selectedId;
-          return `
-            <button type="button" class="csnap-item w-full text-left p-2.5 rounded-xl border transition-all ${active ? 'border-[var(--primary)] bg-[var(--primary-light)]/70 ring-1 ring-[var(--primary)]' : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'}" data-id="${esc(b.id)}">
-              <div class="flex items-center justify-between gap-2">
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <span class="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-bold ${b.locked ? 'tint-warning' : 'tint-muted'}">${esc(info.badge)}</span>
-                  <span class="font-bold text-xs text-[var(--foreground)] truncate">${esc(info.label)}</span>
+      ${visible.length === 0 ? `
+        <div class="text-xs p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] text-center text-[var(--muted-foreground)] space-y-1.5">
+          <div>目前沒有「永久鎖檔」快照。</div>
+          <div>可再點一次上方「<b>🔒 永久鎖檔</b>」切回全部快照，或點右下角建立新鎖檔快照。</div>
+        </div>
+      ` : `
+        <div class="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+          ${visible.map((b) => {
+            const info = parseSnapshotDisplayInfo(b.name);
+            const active = b.id === selectedId;
+            return `
+              <button type="button" class="csnap-item w-full text-left p-2.5 rounded-xl border transition-all ${active ? 'border-[var(--primary)] bg-[var(--primary-light)]/70 ring-1 ring-[var(--primary)]' : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'}" data-id="${esc(b.id)}">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-bold ${b.locked ? 'tint-warning' : 'tint-muted'}">${esc(info.badge)}</span>
+                    <span class="font-bold text-xs text-[var(--foreground)] truncate">${esc(info.label)}</span>
+                  </div>
+                  <span class="shrink-0 text-[11px] text-[var(--muted-foreground)]">${esc(formatSize(b.size))}</span>
                 </div>
-                <span class="shrink-0 text-[11px] text-[var(--muted-foreground)]">${esc(formatSize(b.size))}</span>
-              </div>
-              <div class="flex flex-wrap items-center justify-between gap-1 mt-1 text-[11px] text-[var(--muted-foreground)]">
-                <span class="font-mono truncate max-w-[70%]">${esc(b.name)}</span>
-                <span>${esc(formatTime(b.updatedAt))}</span>
-              </div>
-            </button>
-          `;
-        }).join('')}
-      </div>
+                <div class="flex flex-wrap items-center justify-between gap-1 mt-1 text-[11px] text-[var(--muted-foreground)]">
+                  <span class="font-mono truncate max-w-[70%]">${esc(b.name)}</span>
+                  <span>${esc(formatTime(b.updatedAt))}</span>
+                </div>
+              </button>
+            `;
+          }).join('')}
+        </div>
 
-      <div class="p-3 rounded-xl border border-primary-soft bg-[var(--primary-light)]/35 space-y-2">
-        <div class="text-xs">
-          <span class="text-[var(--muted-foreground)]">目前選取：</span>
-          <b class="text-[var(--foreground)]">${picked.locked ? '🔒 ' : ''}${esc(pickedInfo.label)}</b>
-          <div class="font-mono text-[11px] text-[var(--muted-foreground)] break-all mt-0.5">${esc(picked.name)}</div>
+        <div class="p-3 rounded-xl border border-primary-soft bg-[var(--primary-light)]/35 space-y-2">
+          <div class="text-xs">
+            <span class="text-[var(--muted-foreground)]">目前選取：</span>
+            <b class="text-[var(--foreground)]">${picked.locked ? '🔒 ' : ''}${esc(pickedInfo.label)}</b>
+            <div class="font-mono text-[11px] text-[var(--muted-foreground)] break-all mt-0.5">${esc(picked.name)}</div>
+          </div>
+          <div class="text-[11px] text-[var(--muted-foreground)]">
+            還原前將執行 <b>12 表結構與唯一 ID 驗證</b>，僅先載入本機，確認無誤後可再決定是否覆蓋回雲端主檔 <code>LIVE.json</code>。
+          </div>
+          <button type="button" id="btn-csnap-restore" class="w-full py-2.5 rounded-xl text-xs font-bold ${confirmArmedId === picked.id ? 'bg-[var(--error)] text-white' : 'btn-primary'}">
+            ${confirmArmedId === picked.id ? '⚠ 再點一次：確認以此快照覆蓋本機資料' : '♻ 確認還原此快照'}
+          </button>
+          <div id="csnap-restore-msg" class="hidden text-xs p-2.5 rounded-xl"></div>
         </div>
-        <div class="text-[11px] text-[var(--muted-foreground)]">
-          還原前將執行 <b>12 表結構與唯一 ID 驗證</b>，僅先載入本機，確認無誤後可再決定是否覆蓋回雲端主檔 <code>LIVE.json</code>。
-        </div>
-        <button type="button" id="btn-csnap-restore" class="w-full py-2.5 rounded-xl text-xs font-bold ${confirmArmedId === picked.id ? 'bg-[var(--error)] text-white' : 'btn-primary'}">
-          ${confirmArmedId === picked.id ? '⚠ 再點一次：確認以此快照覆蓋本機資料' : '♻ 確認還原此快照'}
-        </button>
-        <div id="csnap-restore-msg" class="hidden text-xs p-2.5 rounded-xl"></div>
-      </div>
+      `}
     `;
+
+    const filterLockedBtn = document.getElementById('csnap-filter-locked');
+    if (filterLockedBtn) {
+      filterLockedBtn.onclick = () => {
+        onlyLocked = !onlyLocked;
+        confirmArmedId = null;
+        renderSnapList();
+      };
+    }
+
+    if (!picked) return;
 
     bodyEl.querySelectorAll('.csnap-item').forEach((btn) => {
       btn.onclick = () => {
@@ -3960,9 +3982,12 @@ function openDataModal() {
           </button>
           <div class="text-right text-[11px] text-[var(--muted-foreground)] pr-1">總表同步：<b>${esc(cloudCfg.lastMasterSyncAt || '尚未同步')}</b></div>
         </div>
-        <button type="button" id="btn-sync-gcal-all" class="w-full py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">
-          📆 手動更新「CRM 待辦」行事曆
-        </button>
+        <div class="space-y-1">
+          <button type="button" id="btn-sync-gcal-all" class="w-full py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)]">
+            📆 手動更新「CRM 待辦」行事曆
+          </button>
+          <div class="text-right text-[11px] text-[var(--muted-foreground)] pr-1">待辦同步：<b id="c-last-cal-sync-val">${esc(cloudCfg.lastCalendarSyncAt || '尚未同步')}</b></div>
+        </div>
         <div id="cloud-test-msg" class="hidden text-xs p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)]"></div>
 
         <!-- Collapsible Setup Guide + Copyable GAS Code -->
@@ -4090,6 +4115,10 @@ function openDataModal() {
     const res = await syncAllOpenRemindersToCalendar();
     const fs = res.fullSync || {};
     if (res.failed === 0) {
+      cloudCfg.lastCalendarSyncAt = `${todayStr()} ${formatNowTimeShort()}`;
+      saveCloudCfg();
+      const calValEl = document.getElementById('c-last-cal-sync-val');
+      if (calValEl) calValEl.textContent = cloudCfg.lastCalendarSyncAt;
       if (fs.ok) {
         testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft font-semibold';
         testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦至「CRM 待辦」副行事曆，並鏡像清理 ${fs.deleted || 0} 筆已不存在於 CRM 的殘留事件（未指定時間預設排於當天 21:00–21:30）。`;
