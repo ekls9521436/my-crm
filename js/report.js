@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.6 — 工作情況報表、唯讀簡報模式（含市調分享）與系統啟動入口
+// C.C.LIN.房仲作業系統 v1.1.7 — 工作情況報表、唯讀簡報模式（含市調分享）與系統啟動入口
 
 // =========================================================================
 // 11.6 Date-Range Work Report Engine (工作情況報表)
@@ -105,7 +105,9 @@ function computeWorkReport(rawStart, rawEnd, opts) {
   });
   const offers = (db.offerHistory || []).filter((x) => inRange(x.date || x.createdAt));
   const closedListings = (db.listings || []).filter((x) => x.status === '已成交' && inRange(x.closedDate || x.updatedAt));
-  const closedVolume = closedListings.reduce((sum, l) => sum + (Number(l.closedPrice) || Number(l.priceAsk) || 0), 0);
+  const closedWithPrice = closedListings.filter((l) => Number(l.closedPrice) > 0);
+  const missingClosedPriceCount = closedListings.length - closedWithPrice.length;
+  const closedVolume = closedWithPrice.reduce((sum, l) => sum + Number(l.closedPrice), 0);
   const promotedDevs = (db.devCases || []).filter((x) => x.status === '已簽回' && inRange(x.updatedAt)).length;
 
   const remindersCompleted = (db.reminders || []).filter((r) => r.status === 'done' && !isNonPersonalListingReminder(r) && inRange(r.completedAt || r.updatedAt));
@@ -165,6 +167,8 @@ function computeWorkReport(rawStart, rawEnd, opts) {
     priceChangesCount: priceChanges.length,
     offersCount: offers.length,
     closedCount: closedListings.length,
+    closedWithPriceCount: closedWithPrice.length,
+    missingClosedPriceCount,
     closedVolume,
     promotedDevs,
     remindersCompletedCount: remindersCompleted.length,
@@ -189,7 +193,7 @@ function formatWorkReportText(r) {
     `・新增開發單：${r.newDevCases} 筆｜開發簽回：${r.promotedDevs} 件`,
     `・新增庫存房源：個人 ${r.newListingsPersonal} 筆（總計含公司／配案 ${r.newListings} 筆）`,
     `・新增買方需求：${r.newDemands} 筆｜新增人脈：${r.newContacts} 位｜新房屋主檔：${r.newHouses} 筆`,
-    `・期間成交件數：${r.closedCount} 件（總成交金額 ${r.closedVolume} 萬）`,
+    `・期間成交件數：${r.closedCount} 件（實計成交總額 ${r.closedVolume} 萬${r.missingClosedPriceCount > 0 ? `；另有 ${r.missingClosedPriceCount} 件待補成交價，未計入總額` : ''}）`,
   ];
   if (r.timeline.length) {
     lines.push('', `三、期間重要工作明細（共 ${r.timeline.length} 筆）`);
@@ -282,7 +286,8 @@ function openWorkReportModal() {
           <span>新買方 <b>${r.newDemands}</b></span>
           <span>新人脈 <b>${r.newContacts}</b></span>
           <span>新房屋 <b>${r.newHouses}</b></span>
-          ${r.closedCount > 0 ? `<span class="text-[var(--primary)] font-bold">成交總額 ${r.closedVolume} 萬</span>` : ''}
+          ${r.closedCount > 0 ? `<span class="text-[var(--primary)] font-bold">實計成交 ${r.closedVolume} 萬</span>` : ''}
+          ${r.missingClosedPriceCount > 0 ? `<span class="px-2 py-0.5 rounded-full tint-warning font-bold">待補成交價 ${r.missingClosedPriceCount} 件（未計入總額）</span>` : ''}
         </div>
 
         <!-- Activity Type Breakdown Bars -->
@@ -736,6 +741,7 @@ function renderPresentationSlide(root, shareObj, allowExit) {
             <div class="p-3 rounded-xl bg-[var(--background)]">
               <div class="text-xs text-[var(--muted-foreground)]">期間成交額</div>
               <div class="text-xl font-extrabold text-[var(--primary)] mt-0.5">${Number(rep.closedVolume) || 0}<span class="text-xs font-normal ml-0.5">萬</span></div>
+              ${Number(rep.missingClosedPriceCount) > 0 ? `<div class="text-[11px] font-semibold text-amber-700 mt-0.5">待補成交價 ${Number(rep.missingClosedPriceCount)} 件（未計入）</div>` : ''}
             </div>
           </div>
         </div>
@@ -757,12 +763,14 @@ function renderPresentationSlide(root, shareObj, allowExit) {
           </div>
 
           <div class="lg:col-span-7 card p-5 space-y-3">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-2">
               <div class="text-sm font-bold">期間重點工作明細（${timeline.length} 筆）</div>
-              <span class="text-xs text-[var(--muted-foreground)]">已自動隱藏敏感個資與底價</span>
+              <span class="text-xs text-[var(--muted-foreground)]">${rep.privacy && rep.privacy.includeDetails ? '已遮蔽電話／Email／LINE／底價' : '最小揭露（已隱藏自由備註與個資）'}</span>
             </div>
             <div class="max-h-[420px] overflow-y-auto space-y-2 pr-1">
-              ${timeline.length === 0 ? `<div class="text-xs text-[var(--muted-foreground)] py-6 text-center">此期間尚無重點工作明細。</div>` : timeline.map((t) => `
+              ${rep.privacy && rep.privacy.includeTimeline === false
+                ? `<div class="text-xs text-[var(--muted-foreground)] py-6 text-center">此簡報已依最小揭露設定隱藏工作明細，僅呈現彙總統計指標。</div>`
+                : (timeline.length === 0 ? `<div class="text-xs text-[var(--muted-foreground)] py-6 text-center">此期間尚無重點工作明細。</div>` : timeline.map((t) => `
                 <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--card-border)] space-y-1">
                   <div class="flex items-center justify-between gap-2 text-xs">
                     <span class="font-bold text-[var(--foreground)]">${esc(t.title)}</span>
@@ -773,7 +781,7 @@ function renderPresentationSlide(root, shareObj, allowExit) {
                   </div>
                   ${t.detail ? `<div class="text-xs text-[var(--muted-foreground)] leading-relaxed">${esc(t.detail)}</div>` : ''}
                 </div>
-              `).join('')}
+              `).join(''))}
             </div>
           </div>
         </div>
@@ -860,12 +868,18 @@ document.getElementById('file-import').onchange = (e) => {
           showValidationErrorsModal('v1.0 JSON 結構驗證失敗', v.errors);
           return;
         }
+        if (typeof saveLocalPreOverwriteBackup === 'function') {
+          saveLocalPreOverwriteBackup(`匯入本機備份「${f.name}」前備份`);
+        }
         db = normalizeListingBottomMeta(parsed);
       } else {
         const v = validateLegacyPython(parsed);
         if (!v.ok) {
           showValidationErrorsModal('舊版 JSON 結構驗證失敗', v.errors);
           return;
+        }
+        if (typeof saveLocalPreOverwriteBackup === 'function') {
+          saveLocalPreOverwriteBackup(`匯入舊版備份「${f.name}」前備份`);
         }
         db = migrateLegacyPythonJson(parsed);
       }

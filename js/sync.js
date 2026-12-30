@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.6 — 核心資料/工具、雲端同步、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步與簡報分享設定
+// C.C.LIN.房仲作業系統 v1.1.7 — 核心資料/工具、雲端同步防覆蓋、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步、跨表健檢與簡報分享設定
 
 const STORAGE_KEY = 'zhongshan_crm_v1_frozen';
 const CLOUD_CFG_KEY = 'cclin_crm_cloud_cfg_v1';
@@ -1173,7 +1173,7 @@ function updateSaveStatusUI() {
 function buildGasScript(tokenSample) {
   const safeTok = String(tokenSample || '請換成你的專屬隨機密鑰_例如_CCLIN2026xyz').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
       return `// =========================================================================
-// C.C.LIN.房仲作業系統 v1.1.6 — Google 硬碟雲端資料庫＋總表同步＋永久鎖檔快照＋CRM 副行事曆（含鏡像清理）＋簡報分享 (Code.gs)
+// C.C.LIN.房仲作業系統 v1.1.7 — Google 硬碟雲端資料庫（嚴格防覆蓋＋覆蓋前快照）＋總表同步＋永久鎖檔快照＋CRM 副行事曆（含鏡像清理）＋簡報分享 (Code.gs)
 // 1. 必開服務：Apps Script 左側「服務 +」→ 新增「Drive API」（v2 或 v3 皆相容）
 // 2. 升級部署步驟：覆蓋貼上本腳本 → Ctrl+S 存檔 → 部署 → 管理部署作業 → 編輯
 //    → 版本選「建立新版本」→ 部署（網址不變！首次啟用行事曆同步時請允許 Google 日曆授權）
@@ -1292,12 +1292,13 @@ function doGet(e) {
   }
   return jsonOut_({
     ok: true,
-    service: 'C.C.LIN CRM Drive & Calendar Sync v1.1.6',
-    version: '1.1.6',
+    service: 'C.C.LIN CRM Drive & Calendar Sync v1.1.7',
+    version: '1.1.7',
     supportsLockedBackups: true,
     supportsCalendarSync: true,
     supportsFullCalendarSync: true,
     supportsReportShare: true,
+    supportsStrictConflictGuard: true,
     calendarName: CRM_CALENDAR_NAME,
     driveApiEnabled: typeof Drive !== 'undefined',
   });
@@ -1966,16 +1967,27 @@ function doPost(e) {
 
     if (action === 'ping') {
       const live = findFile_(folder, LIVE_FILE_NAME);
+      let liveRev = 0;
+      if (live) {
+        try {
+          const curPing = JSON.parse(live.getBlob().getDataAsString('UTF-8'));
+          liveRev = Number(curPing && curPing.meta && curPing.meta.updatedAtMs) || live.getLastUpdated().getTime();
+        } catch (e) {
+          liveRev = live.getLastUpdated().getTime();
+        }
+      }
       return jsonOut_({
         ok: true,
-        version: '1.1.6',
+        version: '1.1.7',
         supportsLockedBackups: true,
         supportsCalendarSync: true,
         supportsFullCalendarSync: true,
         supportsReportShare: true,
+        supportsStrictConflictGuard: true,
         calendarName: CRM_CALENDAR_NAME,
         folderName: FOLDER_NAME,
         hasLive: !!live,
+        liveRev: liveRev,
         driveApiEnabled: typeof Drive !== 'undefined',
         updatedAt: live ? live.getLastUpdated().toISOString() : '',
       });
@@ -2072,29 +2084,74 @@ function doPost(e) {
         return jsonOut_({ ok: false, error: '缺少有效資料庫內容。' });
       }
       const live = findFile_(folder, LIVE_FILE_NAME);
-      if (live && !req.force) {
+      let curRawText = '';
+      let curRev = 0;
+      let curSeq = 0;
+      let curUpdatedAt = '';
+      if (live) {
         try {
-          const cur = JSON.parse(live.getBlob().getDataAsString('UTF-8'));
-          const curRev = Number(cur && cur.meta && cur.meta.updatedAtMs) || 0;
+          curRawText = live.getBlob().getDataAsString('UTF-8');
+          const cur = JSON.parse(curRawText);
+          curRev = Number(cur && cur.meta && cur.meta.updatedAtMs) || live.getLastUpdated().getTime();
+          curSeq = Number(cur && cur.meta && cur.meta.cloudSeq) || 0;
+          curUpdatedAt = (cur && cur.meta && cur.meta.updatedAt) || '';
+        } catch (parseErr) {
+          curRev = live.getLastUpdated().getTime();
+        }
+        if (!req.force) {
           const expectedRev = Number(req.expectedRev) || 0;
+          if (curRev > 0 && expectedRev === 0) {
+            return jsonOut_({
+              ok: false,
+              conflict: true,
+              conflictReason: 'uninitialized_device',
+              cloudRev: curRev,
+              cloudUpdatedAt: curUpdatedAt,
+              error: 'Google 硬碟已有正式資料庫，但本裝置尚未同步過（版本號為 0）。為防覆蓋，請先「雲端載入」或明確確認覆蓋。',
+            });
+          }
           if (curRev > 0 && expectedRev > 0 && curRev > expectedRev) {
             return jsonOut_({
               ok: false,
               conflict: true,
+              conflictReason: 'stale_local',
               cloudRev: curRev,
-              cloudUpdatedAt: (cur.meta && cur.meta.updatedAt) || '',
+              cloudUpdatedAt: curUpdatedAt,
               error: '雲端已有較新版本（可能在其他裝置編輯過）。',
             });
           }
-        } catch (parseErr) {}
+        }
       }
-      const nextRev = Number(req.data.meta && req.data.meta.updatedAtMs) || Date.now();
+
+      // 強制覆蓋既有雲端主檔前，自動於 Google 硬碟建立一份「覆蓋前備份」快照
+      let preOverwriteBackup = '';
+      if (live && curRawText && (req.force || req.backupBeforeOverwrite)) {
+        try {
+          const nowB = new Date();
+          const padB = (n) => ('0' + n).slice(-2);
+          const stampB = nowB.getFullYear() + '-' + padB(nowB.getMonth() + 1) + '-' + padB(nowB.getDate())
+            + '_' + padB(nowB.getHours()) + padB(nowB.getMinutes()) + padB(nowB.getSeconds());
+          preOverwriteBackup = 'C.C.LIN_覆蓋前備份_' + stampB + '.json';
+          folder.createFile(preOverwriteBackup, curRawText, MimeType.PLAIN_TEXT);
+        } catch (bkErr) {}
+      }
+
+      // 由 GAS 伺服器端管理嚴格單調遞增版本號（避免裝置時鐘偏差或同毫秒碰撞）
+      const nextRev = Math.max(Date.now(), curRev + 1);
+      const nextSeq = curSeq + 1;
       req.data.meta = req.data.meta || {};
       req.data.meta.updatedAtMs = nextRev;
+      req.data.meta.cloudSeq = nextSeq;
       const body = JSON.stringify(req.data, null, 2);
       if (live) live.setContent(body);
       else folder.createFile(LIVE_FILE_NAME, body, MimeType.PLAIN_TEXT);
-      return jsonOut_({ ok: true, rev: nextRev, savedAt: new Date().toISOString() });
+      return jsonOut_({
+        ok: true,
+        rev: nextRev,
+        cloudSeq: nextSeq,
+        preOverwriteBackup: preOverwriteBackup,
+        savedAt: new Date().toISOString(),
+      });
     }
 
     if (action === 'backup') {
@@ -2315,31 +2372,107 @@ async function syncAllOpenRemindersToCalendar() {
   return { ok: failed === 0, total: targets.length, synced, failed, fullSync };
 }
 
+const LOCAL_PRE_OVERWRITE_KEY = 'cclin_crm_local_pre_overwrite_v1';
+
+function saveLocalPreOverwriteBackup(reason) {
+  try {
+    if (!db || typeof db !== 'object') return false;
+    const payload = {
+      savedAt: nowIso(),
+      reason: String(reason || '雲端載入前自動備份'),
+      summary: {
+        houses: (db.houses || []).length,
+        listings: (db.listings || []).length,
+        contacts: (db.contacts || []).length,
+        logs: (db.activityLogs || []).length,
+      },
+      data: db,
+    };
+    localStorage.setItem(LOCAL_PRE_OVERWRITE_KEY, JSON.stringify(payload));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function loadLocalPreOverwriteBackup() {
+  try {
+    const raw = localStorage.getItem(LOCAL_PRE_OVERWRITE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.data) return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearLocalPreOverwriteBackup() {
+  try {
+    localStorage.removeItem(LOCAL_PRE_OVERWRITE_KEY);
+  } catch (_) {}
+}
+
+function restoreLocalPreOverwriteBackup() {
+  const bk = loadLocalPreOverwriteBackup();
+  if (!bk || !bk.data) {
+    showToast('目前沒有可還原的覆蓋前本機備份');
+    return false;
+  }
+  const v = validateImportedV1(bk.data);
+  if (!v.ok) {
+    showValidationErrorsModal('覆蓋前本機備份驗證失敗', v.errors);
+    return false;
+  }
+  db = normalizeListingBottomMeta(bk.data);
+  if (!db.meta) db.meta = {};
+  db.meta.updatedAt = todayStr();
+  db.meta.updatedAtMs = Date.now();
+  ui.selectedListingId = db.listings[0]?.id || null;
+  ui.selectedDemandId = db.buyerDemands[0]?.id || null;
+  ui.selectedDevId = db.devCases[0]?.id || null;
+  ui.selectedHouseId = db.houses[0]?.id || null;
+  ui.selectedCommId = db.communities[0]?.id || null;
+  ui.selectedContactId = db.contacts[0]?.id || null;
+  ui.mobileDetailOpen = false;
+  persist('↩ 已還原載入前的本機資料（尚未自動覆蓋雲端）', { skipCloud: true, keepRev: true });
+  render();
+  return true;
+}
+
 function openCloudConflictModal(conflictInfo) {
-  const cloudTime = conflictInfo?.cloudRev ? new Date(conflictInfo.cloudRev).toLocaleString('zh-TW', { hour12: false }) : (conflictInfo?.cloudUpdatedAt || '較新版本');
+  const isUninitialized = conflictInfo?.conflictReason === 'uninitialized_device';
+  const cloudTime = conflictInfo?.cloudRev ? new Date(conflictInfo.cloudRev).toLocaleString('zh-TW', { hour12: false }) : (conflictInfo?.cloudUpdatedAt || '既有正式版本');
   const localTime = db?.meta?.updatedAtMs ? new Date(db.meta.updatedAtMs).toLocaleString('zh-TW', { hour12: false }) : (db?.meta?.updatedAt || '本機版本');
   openModal(`
     <div class="space-y-4">
       <div class="flex items-center justify-between">
-        <h3 class="font-bold text-base text-[var(--error)]">⚠ 偵測到跨裝置雲端版本衝突</h3>
+        <h3 class="font-bold text-base text-[var(--error)]">${isUninitialized ? '🛡 新裝置首次同步保護（已攔截自動覆蓋）' : '⚠ 偵測到跨裝置雲端版本衝突'}</h3>
         <button id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)]">✕</button>
       </div>
       <div class="text-xs leading-relaxed text-[var(--muted-foreground)]">
-        Google 硬碟上的資料庫比你上次同步的版本更新（可能剛在另一支手機或電腦修改過）。為避免覆蓋資料，請選擇處理方式：
+        ${isUninitialized
+          ? 'Google 硬碟已經有您的正式資料庫，但<b>目前這台裝置尚未從雲端載入過</b>（版本號為 0）。為避免空白或舊範例覆蓋正式資料，系統已自動攔截上傳。'
+          : 'Google 硬碟上的資料庫比您上次同步的版本更新（可能剛在另一支手機或電腦修改過）。為避免互相覆蓋，請選擇處理方式：'}
       </div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-        <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+        <div class="p-3 rounded-xl bg-[var(--background)] border border-primary-soft">
           <div class="font-bold text-[var(--primary)]">☁ 雲端最新版</div>
           <div class="text-[var(--muted-foreground)] mt-1">${esc(cloudTime)}</div>
         </div>
         <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
           <div class="font-bold text-[var(--foreground)]">📱 目前裝置本機版</div>
           <div class="text-[var(--muted-foreground)] mt-1">${esc(localTime)}</div>
+          <div class="text-[11px] text-[var(--muted-foreground)] mt-0.5">房屋 ${(db.houses || []).length} · 庫存 ${(db.listings || []).length} · 關係人 ${(db.contacts || []).length}</div>
         </div>
       </div>
+      <div class="text-[11px] text-[var(--muted-foreground)] bg-[var(--primary-light)]/45 border border-primary-soft rounded-xl p-2.5 leading-relaxed">
+        ・選「<b>下載雲端最新版</b>」前，系統會先將目前本機資料留存一份安全備份於此裝置。<br/>
+        ・選「<b>以本機覆蓋雲端</b>」前，GAS 會先在 Google 硬碟自動建立一份「<b>覆蓋前備份</b>」快照。
+      </div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <button id="m-pull-cloud" class="py-2.5 rounded-xl text-xs font-bold btn-primary">下載雲端最新版（建議）</button>
-        <button id="m-force-push" class="py-2.5 rounded-xl text-xs font-bold btn-danger-outline">以目前本機覆蓋雲端</button>
+        <button id="m-pull-cloud" class="py-2.5 rounded-xl text-xs font-bold btn-primary">⬇ 下載雲端最新版（建議）</button>
+        <button id="m-force-push" class="py-2.5 rounded-xl text-xs font-bold btn-danger-outline">⬆ 先備份雲端再以本機覆蓋</button>
       </div>
     </div>
   `);
@@ -2380,10 +2513,32 @@ async function cloudPush({ force = false, silent = false } = {}) {
   cloudState.message = '';
   updateSaveStatusUI();
   try {
+    const expectedRev = Number(cloudCfg.lastCloudRev) || 0;
+    // Client-side first-sync guard: even before GAS v1.1.7 is redeployed, NEVER allow expectedRev===0 to blindly overwrite an existing cloud LIVE.json!
+    if (!force && expectedRev === 0) {
+      const metaCheck = await cloudRequest({ action: 'meta' });
+      if (metaCheck && metaCheck.ok && !metaCheck.empty && Number(metaCheck.rev) > 0) {
+        const conflictObj = {
+          ok: false,
+          conflict: true,
+          conflictReason: 'uninitialized_device',
+          cloudRev: Number(metaCheck.rev) || 0,
+          cloudUpdatedAt: metaCheck.updatedAt || '',
+          error: 'Google 硬碟已有正式資料庫，但本裝置尚未同步過（版本號為 0）。',
+        };
+        cloudState.status = 'conflict';
+        cloudState.conflictData = conflictObj;
+        updateSaveStatusUI();
+        openCloudConflictModal(conflictObj);
+        return conflictObj;
+      }
+    }
+
     const res = await cloudRequest({
       action: 'push',
-      expectedRev: cloudCfg.lastCloudRev || 0,
+      expectedRev,
       force: Boolean(force),
+      backupBeforeOverwrite: Boolean(force),
       data: db,
     });
     if (res.conflict) {
@@ -2396,14 +2551,23 @@ async function cloudPush({ force = false, silent = false } = {}) {
     if (!res.ok) {
       throw new Error(res.error || '雲端上傳失敗');
     }
-    cloudCfg.lastCloudRev = Number(res.rev) || db.meta.updatedAtMs || Date.now();
+    const serverRev = Number(res.rev) || db.meta.updatedAtMs || Date.now();
+    if (!db.meta) db.meta = {};
+    db.meta.updatedAtMs = serverRev;
+    if (Number(res.cloudSeq) > 0) db.meta.cloudSeq = Number(res.cloudSeq);
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(db)); } catch (_) {}
+
+    cloudCfg.lastCloudRev = serverRev;
     cloudCfg.lastCloudSyncAt = formatNowTimeShort();
     cloudCfg.pendingSync = false;
     saveCloudCfg();
     cloudState.status = 'synced';
     cloudState.message = '';
     updateSaveStatusUI();
-    if (!silent) showToast(`☁ 已同步至 Google 硬碟 (${cloudCfg.lastCloudSyncAt})`);
+    if (!silent) {
+      const bkNote = res.preOverwriteBackup ? '（已先自動留存覆蓋前快照）' : '';
+      showToast(`☁ 已同步至 Google 硬碟 (${cloudCfg.lastCloudSyncAt})${bkNote}`);
+    }
     maybeRunWeeklyCloudBackup();
     return res;
   } catch (err) {
@@ -2433,7 +2597,7 @@ async function cloudPull({ silent = false } = {}) {
     if (res.empty || !res.data) {
       cloudState.status = 'idle';
       updateSaveStatusUI();
-      if (!silent) showToast('Google 硬碟尚無雲端資料庫，請先按「立即上傳」建立');
+      if (!silent) showToast('Google 硬碟尚無雲端資料庫，請先按「雲端上傳」建立');
       return res;
     }
     const v = validateImportedV1(res.data);
@@ -2444,6 +2608,8 @@ async function cloudPull({ silent = false } = {}) {
       showValidationErrorsModal('雲端資料驗證失敗', v.errors, { repairTarget: 'cloud', rawData: res.data, cloudRev: res.rev });
       return { ok: false, errors: v.errors };
     }
+    // 本機資料被雲端版本取代前，先在本機留存一份可還原的覆蓋前備份
+    saveLocalPreOverwriteBackup(silent ? '自動雲端載入前備份' : '手動雲端載入前備份');
     db = normalizeListingBottomMeta(res.data);
     if (!db.meta) db.meta = {};
     if (!db.meta.updatedAtMs) db.meta.updatedAtMs = Number(res.rev) || Date.now();
@@ -2462,7 +2628,7 @@ async function cloudPull({ silent = false } = {}) {
     cloudState.message = '';
     persist('', { skipCloud: true, keepRev: true });
     render();
-    if (!silent) showToast(`☁ 已從 Google 硬碟載入最新資料 (${cloudCfg.lastCloudSyncAt})`);
+    if (!silent) showToast(`☁ 已載入雲端最新資料 (${cloudCfg.lastCloudSyncAt})｜原資料已暫存本機備份`);
     return { ok: true, rev: cloudCfg.lastCloudRev };
   } catch (err) {
     cloudState.status = 'error';
@@ -2499,6 +2665,10 @@ function parseSnapshotDisplayInfo(name) {
   const mLocked = n.match(/^C\.C\.LIN_LOCKED_(\d{4}-\d{2}-\d{2}_\d{4})(?:_(.+))?\.json$/i);
   if (mLocked) {
     return { locked: true, badge: '🔒 永久', label: mLocked[2] ? mLocked[2].replace(/_/g, ' ') : '永久鎖定快照', stamp: mLocked[1].replace('_', ' ') };
+  }
+  const mPreOver = n.match(/^C\.C\.LIN_覆蓋前備份_(\d{4}-\d{2}-\d{2}_\d{4,6})\.json$/i);
+  if (mPreOver) {
+    return { locked: false, badge: '覆蓋前備份', label: '覆蓋前自動保護快照', stamp: mPreOver[1].replace('_', ' ') };
   }
   const mManual = n.match(/^C\.C\.LIN_手動備份_(\d{4}-\d{2}-\d{2}_\d{4})(?:_(.+))?\.json$/i);
   if (mManual) {
@@ -2668,24 +2838,38 @@ async function maybeRunWeeklyCloudBackup({ refreshRemote = false } = {}) {
 async function cloudStartupCheck() {
   if (!isCloudConfigured()) return;
   if (cloudCfg.autoSync) {
-    if (cloudCfg.pendingSync) {
-      await cloudPush({ silent: true });
-    } else {
-      try {
-        const meta = await cloudRequest({ action: 'meta' });
-        if (meta.ok) {
-          const localRev = Number(db?.meta?.updatedAtMs) || 0;
-          const cloudRev = Number(meta.rev) || 0;
-          if (!meta.empty && cloudRev > localRev && cloudRev > (cloudCfg.lastCloudRev || 0)) {
-            await cloudPull({ silent: true });
-            showToast('☁ 已自動同步其他裝置的最新雲端資料');
-          } else {
-            cloudState.status = 'synced';
+    try {
+      const meta = await cloudRequest({ action: 'meta' });
+      if (meta && meta.ok) {
+        const localRev = Number(db?.meta?.updatedAtMs) || 0;
+        const lastKnownRev = Number(cloudCfg.lastCloudRev) || 0;
+        const cloudRev = Number(meta.rev) || 0;
+        if (cloudCfg.pendingSync) {
+          if (!meta.empty && cloudRev > 0 && (lastKnownRev === 0 || cloudRev > lastKnownRev)) {
+            const conflictObj = {
+              ok: false,
+              conflict: true,
+              conflictReason: lastKnownRev === 0 ? 'uninitialized_device' : 'stale_local',
+              cloudRev,
+              cloudUpdatedAt: meta.updatedAt || '',
+            };
+            cloudState.status = 'conflict';
+            cloudState.conflictData = conflictObj;
             updateSaveStatusUI();
+            openCloudConflictModal(conflictObj);
+            return;
+          } else {
+            await cloudPush({ silent: true });
           }
+        } else if (!meta.empty && cloudRev > 0 && (lastKnownRev === 0 || (cloudRev > localRev && cloudRev > lastKnownRev))) {
+          await cloudPull({ silent: true });
+          showToast('☁ 已自動同步其他裝置的最新雲端資料');
+        } else {
+          cloudState.status = 'synced';
+          updateSaveStatusUI();
         }
-      } catch (_) {}
-    }
+      }
+    } catch (_) {}
   }
   if (cloudCfg.weeklyBackup) {
     await maybeRunWeeklyCloudBackup({ refreshRemote: true });
@@ -3653,6 +3837,8 @@ async function openCloudSnapshotsModal() {
           showValidationErrorsModal('雲端快照驗證失敗（已保護目前本機資料）', v.errors, { repairTarget: 'cloud', rawData: pulled.data });
           return;
         }
+        // 還原快照前先留存目前本機資料備份
+        saveLocalPreOverwriteBackup(`還原快照「${pulled.fileName || picked.name}」前備份`);
         db = normalizeListingBottomMeta(pulled.data);
         if (!db.meta) db.meta = {};
         db.meta.updatedAt = todayStr();
@@ -3717,6 +3903,189 @@ async function openCloudSnapshotsModal() {
   renderSnapList();
 }
 
+function auditCrossTableIntegrity(targetDb) {
+  const d = targetDb || db;
+  const issues = [];
+  if (!d || typeof d !== 'object') return { ok: false, totalIssues: 1, byCategory: {}, issues: [{ category: '資料庫', recordId: '-', recordLabel: '資料庫無效', field: 'db', missingId: '-' }] };
+
+  const idSet = (arr) => new Set((Array.isArray(arr) ? arr : []).map((x) => x && typeof x.id === 'string' ? x.id.trim() : '').filter(Boolean));
+  const sets = {
+    houses: idSet(d.houses),
+    communities: idSet(d.communities),
+    devCases: idSet(d.devCases),
+    listings: idSet(d.listings),
+    contacts: idSet(d.contacts),
+    buyerDemands: idSet(d.buyerDemands),
+    matches: idSet(d.matches),
+    activityLogs: idSet(d.activityLogs),
+    letterHistory: idSet(d.letterHistory),
+    priceHistory: idSet(d.priceHistory),
+    offerHistory: idSet(d.offerHistory),
+    reminders: idSet(d.reminders),
+  };
+
+  const addIssue = (category, recordId, recordLabel, field, missingId) => {
+    issues.push({
+      category,
+      recordId: String(recordId || '(無ID)'),
+      recordLabel: String(recordLabel || recordId || '未命名'),
+      field,
+      missingId: String(missingId || ''),
+    });
+  };
+
+  // 1. 房屋－屋主 & 房屋－社區
+  (d.houses || []).forEach((h) => {
+    if (!h) return;
+    const hLabel = h.title || h.addressRaw || h.id;
+    if (h.communityId && !sets.communities.has(h.communityId)) {
+      addIssue('房屋－社區', h.id, hLabel, 'communityId', h.communityId);
+    }
+    (Array.isArray(h.owners) ? h.owners : []).forEach((ow, idx) => {
+      if (ow && ow.contactId && !sets.contacts.has(ow.contactId)) {
+        addIssue('房屋－屋主', h.id, hLabel, `owners[${idx}].contactId`, ow.contactId);
+      }
+    });
+    (Array.isArray(h.relatedContacts) ? h.relatedContacts : []).forEach((rc, idx) => {
+      const cid = typeof rc === 'string' ? rc : rc?.contactId;
+      if (cid && !sets.contacts.has(cid)) {
+        addIssue('房屋－關聯人', h.id, hLabel, `relatedContacts[${idx}]`, cid);
+      }
+    });
+  });
+
+  // 2. 委託－房屋 & 委託－窗口／開發來源
+  (d.listings || []).forEach((l) => {
+    if (!l) return;
+    const lLabel = l.externalRef || l.id;
+    if (!l.houseId || !sets.houses.has(l.houseId)) {
+      addIssue('委託－房屋', l.id, lLabel, 'houseId', l.houseId || '(空白)');
+    }
+    if (l.sourceRefId && !sets.contacts.has(l.sourceRefId)) {
+      addIssue('委託－承辦窗口', l.id, lLabel, 'sourceRefId', l.sourceRefId);
+    }
+    if (l.sourceDevCaseId && !sets.devCases.has(l.sourceDevCaseId)) {
+      addIssue('委託－來源開發案', l.id, lLabel, 'sourceDevCaseId', l.sourceDevCaseId);
+    }
+  });
+
+  // 3. 開發－房屋 & 開發信－開發／房屋
+  (d.devCases || []).forEach((dv) => {
+    if (!dv) return;
+    if (!dv.houseId || !sets.houses.has(dv.houseId)) {
+      addIssue('開發－房屋', dv.id, dv.id, 'houseId', dv.houseId || '(空白)');
+    }
+  });
+  (d.letterHistory || []).forEach((lh) => {
+    if (!lh) return;
+    if (lh.devCaseId && !sets.devCases.has(lh.devCaseId)) {
+      addIssue('開發信－開發案', lh.id, `第 ${lh.round || 1} 輪開發信`, 'devCaseId', lh.devCaseId);
+    }
+    if (lh.houseId && !sets.houses.has(lh.houseId)) {
+      addIssue('開發信－房屋', lh.id, `第 ${lh.round || 1} 輪開發信`, 'houseId', lh.houseId);
+    }
+  });
+
+  // 4. 買方需求－客戶
+  (d.buyerDemands || []).forEach((dm) => {
+    if (!dm) return;
+    const dmLabel = dm.layout || dm.purpose || dm.id;
+    if (!dm.buyerContactId || !sets.contacts.has(dm.buyerContactId)) {
+      addIssue('買方需求－客戶', dm.id, dmLabel, 'buyerContactId', dm.buyerContactId || '(空白)');
+    }
+    if (dm.partnerContactId && !sets.contacts.has(dm.partnerContactId)) {
+      addIssue('買方需求－配合夥伴', dm.id, dmLabel, 'partnerContactId', dm.partnerContactId);
+    }
+  });
+
+  // 5. 配對－物件 & 配對－買方
+  (d.matches || []).forEach((m) => {
+    if (!m) return;
+    if (!m.listingId || !sets.listings.has(m.listingId)) {
+      addIssue('配對－物件', m.id, m.stage || m.id, 'listingId', m.listingId || '(空白)');
+    }
+    if (!m.demandId || !sets.buyerDemands.has(m.demandId)) {
+      addIssue('配對－買方', m.id, m.stage || m.id, 'demandId', m.demandId || '(空白)');
+    }
+  });
+
+  // 6. 調價與斡旋
+  (d.priceHistory || []).forEach((ph) => {
+    if (!ph) return;
+    if (ph.listingId && !sets.listings.has(ph.listingId)) {
+      addIssue('調價－委託', ph.id, `${ph.oldPrice || 0}→${ph.newPrice || 0}萬`, 'listingId', ph.listingId);
+    }
+  });
+  (d.offerHistory || []).forEach((of) => {
+    if (!of) return;
+    if (of.matchId && !sets.matches.has(of.matchId)) {
+      addIssue('斡旋－配對', of.id, `${of.offerPrice || 0}萬`, 'matchId', of.matchId);
+    }
+    if (of.listingId && !sets.listings.has(of.listingId)) {
+      addIssue('斡旋－委託', of.id, `${of.offerPrice || 0}萬`, 'listingId', of.listingId);
+    }
+    if (of.demandId && !sets.buyerDemands.has(of.demandId)) {
+      addIssue('斡旋－需求', of.id, `${of.offerPrice || 0}萬`, 'demandId', of.demandId);
+    }
+  });
+
+  // 7. 提醒－來源與聯絡人
+  const srcTableMap = {
+    listing: sets.listings,
+    house: sets.houses,
+    devCase: sets.devCases,
+    contact: sets.contacts,
+    demand: sets.buyerDemands,
+    buyerDemand: sets.buyerDemands,
+    match: sets.matches,
+    community: sets.communities,
+  };
+  (d.reminders || []).forEach((r) => {
+    if (!r) return;
+    const rLabel = r.title || r.id;
+    if (r.sourceType && r.sourceType !== 'manual' && r.sourceType !== 'general' && r.sourceId) {
+      const targetSet = srcTableMap[r.sourceType];
+      if (targetSet && !targetSet.has(r.sourceId)) {
+        addIssue('提醒－來源', r.id, rLabel, `${r.sourceType}:${r.sourceId}`, r.sourceId);
+      }
+    }
+    (Array.isArray(r.contactIds) ? r.contactIds : []).forEach((cid) => {
+      if (cid && !sets.contacts.has(cid)) {
+        addIssue('提醒－聯絡人', r.id, rLabel, 'contactIds', cid);
+      }
+    });
+  });
+
+  // 8. 活動紀錄－對象
+  (d.activityLogs || []).forEach((al) => {
+    if (!al) return;
+    const aLabel = `${al.date || ''} ${al.type || '互動'}`.trim();
+    if (al.houseId && !sets.houses.has(al.houseId)) {
+      addIssue('活動紀錄－房屋', al.id, aLabel, 'houseId', al.houseId);
+    }
+    if (al.listingId && !sets.listings.has(al.listingId)) {
+      addIssue('活動紀錄－委託', al.id, aLabel, 'listingId', al.listingId);
+    }
+    (Array.isArray(al.contactIds) ? al.contactIds : []).forEach((cid) => {
+      if (cid && !sets.contacts.has(cid)) {
+        addIssue('活動紀錄－聯絡人', al.id, aLabel, 'contactIds', cid);
+      }
+    });
+  });
+
+  const byCategory = {};
+  issues.forEach((it) => {
+    byCategory[it.category] = (byCategory[it.category] || 0) + 1;
+  });
+
+  return {
+    ok: issues.length === 0,
+    totalIssues: issues.length,
+    byCategory,
+    issues,
+  };
+}
+
 function openDataCalibrationModal() {
   openModal(`
     <div class="space-y-3.5">
@@ -3728,7 +4097,7 @@ function openDataCalibrationModal() {
         <button type="button" id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
       </div>
       <div class="text-xs text-[var(--muted-foreground)] leading-relaxed">
-        可單獨執行任一項校正，或點選下方「⚡ 全部執行」依序完成全部健檢與歸類（執行後自動本機存檔並觸發雲端同步）。
+        可單獨執行任一項校正或健檢，或點選「⚡ 全部執行」依序完成（關聯健檢採只讀診斷，絕不擅自改寫外鍵）。
       </div>
 
       <div class="space-y-2">
@@ -3744,12 +4113,17 @@ function openDataCalibrationModal() {
 
         <button type="button" id="dc-repair-ids" class="w-full text-left p-3 rounded-xl border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] transition space-y-0.5">
           <div class="text-xs font-bold text-[var(--foreground)]">🔧 檢查並修復重複 ID（12 表）</div>
-          <div class="text-[11px] text-[var(--muted-foreground)]">掃描全部 12 張資料表，自動修復重複或空白 ID 並驗證結構完整性</div>
+          <div class="text-[11px] text-[var(--muted-foreground)]">保留第 1 筆原 ID、重編第 2 筆起重複／空白 ID（不盲目改寫他表關聯）</div>
+        </button>
+
+        <button type="button" id="dc-audit-links" class="w-full text-left p-3 rounded-xl border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] transition space-y-0.5">
+          <div class="text-xs font-bold text-[var(--foreground)]">🔗 跨表關聯完整性檢查（只讀診斷）</div>
+          <div class="text-[11px] text-[var(--muted-foreground)]">檢查房屋、屋主、社區、委託、開發、買方需求、配對、提醒與活動紀錄之 ID 對應是否斷裂</div>
         </button>
 
         <button type="button" id="dc-run-all" class="w-full text-left p-3 rounded-xl btn-primary space-y-0.5">
-          <div class="text-xs font-bold">⚡ 全部執行（依序完成三項校正）</div>
-          <div class="text-[11px] opacity-90">依序執行：1. 修復重複 ID → 2. 校正既有個人案 → 3. 社區誤綁校對與回填</div>
+          <div class="text-xs font-bold">⚡ 全部執行（依序完成四項校正與健檢）</div>
+          <div class="text-[11px] opacity-90">依序：1. 修復重複 ID → 2. 校正個人案 → 3. 社區誤綁校對 → 4. 跨表關聯健檢</div>
         </button>
 
         <div class="pt-1.5 border-t border-[var(--card-border)]">
@@ -3768,6 +4142,25 @@ function openDataCalibrationModal() {
   document.getElementById('m-close').onclick = closeModal;
   document.getElementById('dc-back').onclick = openDataModal;
   document.getElementById('dc-manage-houses').onclick = () => openHousesManagerModal({ onBack: openDataCalibrationModal });
+
+  const renderAuditResultHtml = (aud) => {
+    if (aud.ok) {
+      return '<div class="font-semibold text-[var(--primary)]">✓ 跨表關聯完整無異常！所有 12 張資料表的關聯 ID 皆可正常對應。</div>';
+    }
+    const catSummary = Object.entries(aud.byCategory)
+      .map(([cat, cnt]) => `<span class="px-2 py-0.5 rounded-full tint-warning font-semibold">${esc(cat)}：${cnt}</span>`)
+      .join('');
+    const listHtml = aud.issues.slice(0, 20).map((it) => (
+      `<div class="p-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] text-[11px]">・<b>[${esc(it.category)}]</b> ${esc(it.recordLabel)}（<code>${esc(it.recordId)}</code>）的 <code>${esc(it.field)}</code> 找不到對應 <code>${esc(it.missingId)}</code></div>`
+    )).join('');
+    const moreHtml = aud.issues.length > 20 ? `<div class="text-[11px] text-[var(--muted-foreground)]">…其餘 ${aud.issues.length - 20} 筆異常</div>` : '';
+    return `
+      <div class="font-bold text-[var(--warning)]">⚠ 偵測到 ${aud.totalIssues} 筆跨表關聯斷裂（只讀診斷・未自動改寫）：</div>
+      <div class="flex flex-wrap gap-1 text-[11px]">${catSummary}</div>
+      <div class="space-y-1 max-h-48 overflow-y-auto pr-0.5">${listHtml}${moreHtml}</div>
+      <div class="text-[11px] text-[var(--muted-foreground)]">請依清單至對應案件／聯絡人手動確認或重新綁定，避免系統誤改正確關聯。</div>
+    `;
+  };
 
   document.getElementById('dc-fix-personal').onclick = () => {
     const r = correctExistingPersonalListings();
@@ -3827,11 +4220,21 @@ function openDataCalibrationModal() {
     }
   };
 
+  document.getElementById('dc-audit-links').onclick = () => {
+    const aud = auditCrossTableIntegrity(db);
+    resEl.classList.remove('hidden');
+    resEl.className = aud.ok
+      ? 'text-xs p-3 rounded-xl tint-success border border-primary-soft space-y-1.5'
+      : 'text-xs p-3 rounded-xl tint-warning border border-warning-soft space-y-2';
+    resEl.innerHTML = renderAuditResultHtml(aud);
+  };
+
   document.getElementById('dc-run-all').onclick = () => {
-    // 嚴格依序執行：1. 修復重複 ID → 2. 校正既有個人案 → 3. 社區誤綁校對與回填所屬社區
+    // 嚴格依序執行：1. 修復重複 ID → 2. 校正既有個人案 → 3. 社區誤綁校對與回填 → 4. 跨表關聯完整性健檢（只讀）
     const rep = repairDuplicateIds(db);
     const pers = correctExistingPersonalListings();
     const comm = backfillCommunitiesFromNotes();
+    const aud = auditCrossTableIntegrity(db);
     const commFixed = (comm.unlinked || 0) + (comm.rebound || 0);
 
     const hasAnyChange = rep.count > 0 || pers.count > 0 || commFixed > 0 || comm.linkedHouses > 0 || comm.createdCommunities > 0;
@@ -3844,6 +4247,9 @@ function openDataCalibrationModal() {
     const step3Text = (commFixed > 0 || comm.linkedHouses > 0 || comm.createdCommunities > 0)
       ? `解除誤綁 ${comm.unlinked || 0} 筆、改綁 ${comm.rebound || 0} 筆、補回 ${comm.linkedHouses} 筆（新建 ${comm.createdCommunities} 個社區）`
       : '0 筆誤綁、0 筆待補（社區歸屬均正確）';
+    const step4Text = aud.ok
+      ? '0 筆斷裂（跨表關聯完整）'
+      : `偵測到 ${aud.totalIssues} 筆斷裂關聯（請見下方清單手動確認）`;
 
     if (hasAnyChange) {
       persist(
@@ -3852,21 +4258,23 @@ function openDataCalibrationModal() {
       );
       render();
     } else {
-      persist('⚡ 資料校正完成：全部資料均正常無需異動');
+      persist(aud.ok ? '⚡ 資料校正完成：全部資料與關聯均正常' : `⚡ 資料校正完成：另檢出 ${aud.totalIssues} 筆跨表關聯斷裂`);
       render();
     }
 
     resEl.classList.remove('hidden');
-    resEl.className = rep.validAfter
+    resEl.className = (rep.validAfter && aud.ok)
       ? 'text-xs p-3 rounded-xl tint-success border border-primary-soft space-y-2'
       : 'text-xs p-3 rounded-xl tint-warning border border-warning-soft space-y-2';
     resEl.innerHTML = `
-      <div class="font-bold text-[var(--foreground)]">⚡ 全部資料校正已完成（共處理 3 項）</div>
+      <div class="font-bold text-[var(--foreground)]">⚡ 全部資料校正與健檢已完成（共 4 項）</div>
       <ul class="space-y-1 text-[var(--foreground)]">
         <li><b>1. 🔧 修復重複 ID：</b>${esc(step1Text)}</li>
         <li><b>2. ✨ 校正個人案（佳麒）：</b>${esc(step2Text)}</li>
         <li><b>3. 🏢 社區誤綁校對與回填：</b>${esc(step3Text)}</li>
+        <li><b>4. 🔗 跨表關聯健檢：</b>${esc(step4Text)}</li>
       </ul>
+      ${!aud.ok ? `<div class="pt-1.5 border-t border-warning-soft space-y-1.5">${renderAuditResultHtml(aud)}</div>` : ''}
       ${(rep.count > 0 && rep.validAfter && isCloudConfigured())
         ? `<button type="button" id="btn-push-after-repair-all" class="w-full py-1.5 rounded-lg text-xs font-bold btn-primary">⬆ 立即將修復後乾淨資料覆蓋同步至 Google 硬碟</button>`
         : ''}
@@ -3992,20 +4400,20 @@ function openDataModal() {
 
         <!-- Collapsible Setup Guide + Copyable GAS Code -->
         <details class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 text-xs">
-          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">GAS設定與v1.1.6升級教學</summary>
+          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">GAS設定與v1.1.7升級教學</summary>
           <div class="mt-2.5 space-y-2 text-[var(--muted-foreground)] leading-relaxed">
             <div class="p-2.5 rounded-lg tint-warning border border-warning-soft text-[var(--foreground)]">
-              <b>⚠ v1.1.6 升級提醒：</b>啟用跨裝置「📽 簡報分享連結」與獨立「📆 CRM 待辦」副行事曆自動同步，請<b>重新複製下方最新版 <code>Code.gs</code></b>，並在 Apps Script 執行「<b>部署 → 管理部署作業 → 建立新版本</b>」（原本網址不變，無需重填；若已部署 v1.1.2 以上版本則完全相容免重貼）。
+              <b>⚠ v1.1.7 升級提醒：</b>啟用「<b>新裝置首次同步防覆蓋</b>＋<b>強制覆蓋前自動留存快照</b>＋<b>伺服器端單調版本號</b>」，請<b>重新複製下方最新版 <code>Code.gs</code></b>，並在 Apps Script 執行「<b>部署 → 管理部署作業 → 建立新版本</b>」（原本網址不變，無需重填）。
             </div>
             <ol class="list-decimal pl-4 space-y-1">
               <li>打開 <a href="https://script.google.com/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] font-semibold underline">script.google.com</a>（登入你的 Google 帳號）→ 進入既有專案（或點「新專案」）。</li>
               <li><b>確認服務（總表同步專用）</b>：左側選單「<b>服務 +</b>」已新增「<b>Drive API</b>」（v2 或 v3 皆可）。</li>
-              <li>清空 <code>Code.gs</code>，按下方「<b>📋 一鍵複製 GAS 腳本 v1.1.6</b>」貼上並按 <code>Ctrl+S</code> 存檔（已自動帶入你的密鑰）。</li>
+              <li>清空 <code>Code.gs</code>，按下方「<b>📋 一鍵複製 GAS 腳本 v1.1.7</b>」貼上並按 <code>Ctrl+S</code> 存檔（已自動帶入你的密鑰）。</li>
               <li>點右上「<b>部署 → 管理部署作業 → 點鉛筆編輯 → 版本選「建立新版本」→ 部署</b>」（首次啟用日曆會跳出 Google 日曆授權確認，請點允許）。</li>
-              <li>回到上方按「<b>儲存執行</b>」，看到 <code>CRM 待辦副行事曆同步已就緒 ✓</code> 即可使用！</li>
+              <li>回到上方按「<b>儲存執行</b>」，看到 <code>防覆蓋保護已就緒 ✓</code> 即可使用！</li>
             </ol>
             <div class="flex justify-end">
-              <button type="button" id="btn-copy-gas" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">📋 一鍵複製 GAS 腳本 v1.1.6（自動帶入密鑰）</button>
+              <button type="button" id="btn-copy-gas" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">📋 一鍵複製 GAS 腳本 v1.1.7（自動帶入密鑰）</button>
             </div>
             <pre id="gas-code-preview" class="text-[11px] bg-[var(--background)] border border-[var(--border)] rounded-lg p-2.5 overflow-x-auto max-h-44 whitespace-pre"></pre>
           </div>
@@ -4020,6 +4428,25 @@ function openDataModal() {
           <button id="btn-export-safe" class="py-2.5 rounded-xl text-xs font-bold tint-success border border-[var(--border)]">匯出去敏版</button>
         </div>
         <button id="btn-import" class="w-full py-2 rounded-xl text-xs font-bold border border-[var(--border)] hover:border-[var(--primary)]">匯入備份檔 (.json)</button>
+        ${(() => {
+          const preBk = loadLocalPreOverwriteBackup();
+          if (!preBk) return '';
+          const tStr = preBk.savedAt ? new Date(preBk.savedAt).toLocaleString('zh-TW', { hour12: false }) : '';
+          const sm = preBk.summary || {};
+          return `
+            <div class="p-2.5 rounded-xl bg-[var(--background)] border border-warning-soft text-[11px] space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold text-[var(--foreground)]">🛡 偵測到覆蓋前本機安全備份</span>
+                <span class="text-[var(--muted-foreground)]">${esc(tStr)}</span>
+              </div>
+              <div class="text-[var(--muted-foreground)]">${esc(preBk.reason || '')}（房屋 ${sm.houses || 0}・庫存 ${sm.listings || 0}・關係人 ${sm.contacts || 0}）</div>
+              <div class="flex gap-1.5">
+                <button type="button" id="btn-restore-pre-bk" class="flex-1 py-1.5 rounded-lg font-bold tint-primary border border-primary-soft">↩ 還原載入前本機資料</button>
+                <button type="button" id="btn-clear-pre-bk" class="px-2.5 py-1.5 rounded-lg font-semibold border border-[var(--border)] text-[var(--muted-foreground)]">清除</button>
+              </div>
+            </div>
+          `;
+        })()}
       </div>
 
       <div class="pt-2.5 border-t border-[var(--card-border)] space-y-2">
@@ -4102,6 +4529,16 @@ function openDataModal() {
   }
 
   document.getElementById('m-close').onclick = closeModal;
+  const restorePreBtn = document.getElementById('btn-restore-pre-bk');
+  if (restorePreBtn) restorePreBtn.onclick = () => {
+    if (restoreLocalPreOverwriteBackup()) openDataModal();
+  };
+  const clearPreBtn = document.getElementById('btn-clear-pre-bk');
+  if (clearPreBtn) clearPreBtn.onclick = () => {
+    clearLocalPreOverwriteBackup();
+    showToast('已清除覆蓋前本機備份');
+    openDataModal();
+  };
   document.getElementById('btn-sync-gcal-all').onclick = async () => {
     syncCfgFromInputs();
     testMsgEl.classList.remove('hidden');
@@ -4124,7 +4561,7 @@ function openDataModal() {
         testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦至「CRM 待辦」副行事曆，並鏡像清理 ${fs.deleted || 0} 筆已不存在於 CRM 的殘留事件（未指定時間預設排於當天 21:00–21:30）。`;
       } else if (fs.unsupported) {
         testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft';
-        testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦；但雲端 GAS 尚未支援 fullSyncCalendar 鏡像清理，請複製下方 v1.1.6 GAS 腳本並「管理部署作業 → 建立新版本」重新部署。`;
+        testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦；但雲端 GAS 尚未支援 fullSyncCalendar 鏡像清理，請複製下方 v1.1.7 GAS 腳本並「管理部署作業 → 建立新版本」重新部署。`;
       } else {
         testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft';
         testMsgEl.textContent = `✓ 已同步 ${res.synced} / ${res.total} 筆進行中待辦，但鏡像清理未完成（${fs.error || '請確認 GAS 版本與授權'}）。`;
@@ -4132,23 +4569,30 @@ function openDataModal() {
       render();
     } else {
       testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft';
-      testMsgEl.textContent = `同步完成：成功 ${res.synced} 筆、失敗 ${res.failed} 筆${fs.ok ? `、清理殘留 ${fs.deleted || 0} 筆` : ''}（請確認 GAS 已升級為 v1.1.6 並授權日曆權限）。`;
+      testMsgEl.textContent = `同步完成：成功 ${res.synced} 筆、失敗 ${res.failed} 筆${fs.ok ? `、清理殘留 ${fs.deleted || 0} 筆` : ''}（請確認 GAS 已升級為 v1.1.7 並授權日曆權限）。`;
       render();
     }
   };
   document.getElementById('btn-gen-token').onclick = () => {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
     let tok = 'CCLIN_';
-    for (let i = 0; i < 18; i++) tok += chars[Math.floor(Math.random() * chars.length)];
+    const len = 24;
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const buf = new Uint32Array(len);
+      crypto.getRandomValues(buf);
+      for (let i = 0; i < len; i++) tok += chars[buf[i] % chars.length];
+    } else {
+      for (let i = 0; i < len; i++) tok += chars[Math.floor(Math.random() * chars.length)];
+    }
     tokEl.type = 'text';
     tokEl.value = tok;
     refreshGasPreview();
-    showToast('已產生隨機密鑰，請記得一併複製下方 GAS 腳本');
+    showToast('已使用安全亂數產生密鑰，請記得一併更新下方 GAS 腳本');
   };
   document.getElementById('btn-copy-gas').onclick = () => {
     const scriptText = buildGasScript(tokEl.value.trim());
     navigator.clipboard?.writeText(scriptText).catch(() => {});
-    showToast('已複製 Google Apps Script v1.1.6 腳本（含你的密鑰）');
+    showToast('已複製 Google Apps Script v1.1.7 腳本（含你的密鑰）');
   };
   document.getElementById('btn-cloud-save-test').onclick = async () => {
     syncCfgFromInputs();
@@ -4169,17 +4613,27 @@ function openDataModal() {
         const snapStatus = res.supportsLockedBackups
           ? '｜鎖檔快照已就緒 ✓'
           : '｜⚠ 請更新 GAS 腳本以啟用鎖檔快照';
+        const guardStatus = res.supportsStrictConflictGuard
+          ? '｜防覆蓋保護已就緒 ✓'
+          : '｜⚠ 建議更新 v1.1.7 GAS 啟用伺服器端防覆蓋與覆蓋前快照';
         const calStatus = res.supportsCalendarSync
           ? (res.supportsFullCalendarSync
             ? `｜「${res.calendarName || 'CRM 待辦'}」副行事曆同步＋鏡像清理已就緒 ✓`
-            : `｜「${res.calendarName || 'CRM 待辦'}」副行事曆同步已就緒（⚠ 更新 v1.1.6 GAS 可啟用殘留事件鏡像清理）`)
-          : '｜⚠ 請複製 v1.1.6 GAS 腳本並「管理部署作業 → 建立新版本」以啟用「CRM 待辦」副行事曆同步';
-        testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft font-semibold';
-        testMsgEl.textContent = `✓ 連線成功！資料夾「${res.folderName || 'C.C.LIN_房仲作業系統備份'}」${res.hasLive ? '已有雲端資料庫' : '尚未建立雲端檔'}${driveStatus}${snapStatus}${calStatus}。`;
-        if (cloudCfg.weeklyBackup) {
-          maybeRunWeeklyCloudBackup({ refreshRemote: true });
-        } else {
+            : `｜「${res.calendarName || 'CRM 待辦'}」副行事曆同步已就緒（⚠ 更新 v1.1.7 GAS 可啟用殘留事件鏡像清理）`)
+          : '｜⚠ 請複製 v1.1.7 GAS 腳本並「管理部署作業 → 建立新版本」以啟用「CRM 待辦」副行事曆同步';
+        const isFirstDeviceWithCloudData = Boolean(res.hasLive) && !(Number(cloudCfg.lastCloudRev) > 0);
+        if (isFirstDeviceWithCloudData) {
+          testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft font-semibold';
+          testMsgEl.textContent = `✓ 連線成功！偵測到 Google 硬碟已有正式資料庫，但本裝置尚未載入過。請先點「⬇ 雲端載入」同步資料（系統已啟用防覆蓋保護）${driveStatus}${guardStatus}。`;
           syncLatestAutoBackupDateFromCloud();
+        } else {
+          testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft font-semibold';
+          testMsgEl.textContent = `✓ 連線成功！資料夾「${res.folderName || 'C.C.LIN_房仲作業系統備份'}」${res.hasLive ? '已有雲端資料庫' : '尚未建立雲端檔'}${driveStatus}${snapStatus}${guardStatus}${calStatus}。`;
+          if (cloudCfg.weeklyBackup) {
+            maybeRunWeeklyCloudBackup({ refreshRemote: true });
+          } else {
+            syncLatestAutoBackupDateFromCloud();
+          }
         }
       } else {
         testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-error border border-error-soft';
@@ -4248,7 +4702,7 @@ function openDataModal() {
     ui.selectedHouseId = db.houses[0]?.id || null;
     ui.selectedCommId = db.communities[0]?.id || null;
     ui.selectedContactId = db.contacts[0]?.id || null;
-    closeModal(); persist('已還原 v1.1.6 示範資料庫'); render();
+    closeModal(); persist('已還原 v1.1.7 示範資料庫'); render();
   };
   const lockBtn = document.getElementById('btn-lock-device');
   if (lockBtn) {
@@ -7127,6 +7581,7 @@ function openMasterExcelSyncModal() {
 // =========================================================================
 function sanitizeShareText(str) {
   return String(str || '')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[Email已隱藏]')
     .replace(/09\d{2}[-\s]?\d{3}[-\s]?\d{3}/g, '[電話已隱藏]')
     .replace(/0\d{1,2}[-\s]?\d{3,4}[-\s]?\d{4}/g, '[電話已隱藏]')
     .replace(/(?:LINE\s*ID|line\s*id|Line)\s*[:：]?\s*[A-Za-z0-9._-]+/g, '[LINE已隱藏]')
@@ -7134,7 +7589,20 @@ function sanitizeShareText(str) {
     .trim();
 }
 
-function buildSanitizedReportSnapshot(r, customTitle) {
+function buildSanitizedReportSnapshot(r, customTitle, shareOpts) {
+  const opts = shareOpts || {};
+  const includeTimeline = opts.includeTimeline !== false;
+  const includeTitles = opts.includeTitles !== false;
+  // v1.1.7：預設不公開自由輸入備註內容，避免姓名、門牌或內部紀錄外洩
+  const includeDetails = Boolean(opts.includeDetails);
+  const timeline = includeTimeline
+    ? (r.timeline || []).slice(0, 50).map((t) => ({
+        date: t.date,
+        badge: t.badge,
+        title: includeTitles ? sanitizeShareText(t.title) : `[${t.badge || '作業'}紀錄]`,
+        detail: includeDetails ? sanitizeShareText(t.detail) : '',
+      }))
+    : [];
   return {
     title: String(customTitle || `工作情況簡報（${r.startDate} ～ ${r.endDate}）`).trim().slice(0, 80),
     ownerLabel: db.meta?.owner || 'C.C.LIN',
@@ -7142,6 +7610,11 @@ function buildSanitizedReportSnapshot(r, customTitle) {
     startDate: r.startDate,
     endDate: r.endDate,
     generatedAt: nowIso(),
+    privacy: {
+      includeTimeline,
+      includeTitles,
+      includeDetails,
+    },
     totalLogs: r.totalLogs,
     callsAndLine: r.callsAndLine,
     visits: r.visits,
@@ -7153,6 +7626,8 @@ function buildSanitizedReportSnapshot(r, customTitle) {
     offersCount: r.offersCount,
     priceChangesCount: r.priceChangesCount,
     closedCount: r.closedCount,
+    closedWithPriceCount: Number(r.closedWithPriceCount) || 0,
+    missingClosedPriceCount: Number(r.missingClosedPriceCount) || 0,
     closedVolume: r.closedVolume,
     remindersCompletedCount: r.remindersCompletedCount,
     remindersOpenInRangeCount: r.remindersOpenInRangeCount,
@@ -7165,12 +7640,7 @@ function buildSanitizedReportSnapshot(r, customTitle) {
     newContacts: r.newContacts,
     newHouses: r.newHouses,
     byType: (r.byType || []).map((b) => ({ type: String(b.type || ''), count: Number(b.count) || 0 })),
-    timeline: (r.timeline || []).slice(0, 50).map((t) => ({
-      date: t.date,
-      badge: t.badge,
-      title: sanitizeShareText(t.title),
-      detail: sanitizeShareText(t.detail),
-    })),
+    timeline,
   };
 }
 
@@ -7290,6 +7760,9 @@ function openReportShareModal(r, onBackToReport) {
   let expirePreset = '24h';
   let customExpire = formatLocalDateTimeInput(new Date(Date.now() + 24 * 60 * 60 * 1000));
   let singleUseVal = false;
+  let includeTimeline = true;
+  let includeTitles = true;
+  let includeDetails = false; // 預設不公開自由輸入備註，採最小揭露原則
   let sharesList = [];
   let shareSourceMode = isCloudConfigured() ? 'cloud' : 'local';
   let loadingList = false;
@@ -7312,7 +7785,7 @@ function openReportShareModal(r, onBackToReport) {
         } else {
           shareSourceMode = 'local';
           sharesList = localItems;
-          statusBanner = '雲端腳本尚未升級至 v1.1.6，目前改以本機簡報連結模式運作（升級 Code.gs 後即可跨裝置開會投影）。';
+          statusBanner = '雲端腳本尚未升級至 v1.1.7，目前改以本機簡報連結模式運作（升級 Code.gs 後即可跨裝置開會投影）。';
         }
       } catch {
         shareSourceMode = 'local';
@@ -7341,6 +7814,41 @@ function openReportShareModal(r, onBackToReport) {
     return '';
   }
 
+  function buildPreSharePreviewHtml() {
+    const snap = buildSanitizedReportSnapshot(r, titleVal, { includeTimeline, includeTitles, includeDetails });
+    const tl = snap.timeline || [];
+    const missNote = snap.missingClosedPriceCount > 0 ? `（另 ${snap.missingClosedPriceCount} 件待補價）` : '';
+    return `
+      <div class="space-y-1.5 text-[11px]">
+        <div class="font-bold text-[var(--foreground)] truncate">標題：${esc(snap.title)}</div>
+        <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[var(--muted-foreground)]">
+          <span>互動 <b>${snap.totalLogs}</b> 筆</span>
+          <span>帶看 <b>${snap.viewings}</b></span>
+          <span>斡旋 <b>${snap.offersCount}</b></span>
+          <span>成交 <b>${snap.closedCount}</b> 件 / <b>${snap.closedVolume}</b> 萬${esc(missNote)}</span>
+        </div>
+        ${!includeTimeline ? `
+          <div class="text-[var(--primary)] font-semibold">✓ 已隱藏期間工作明細（僅公開統計數字與分布圖）。</div>
+        ` : tl.length === 0 ? `
+          <div class="text-[var(--muted-foreground)]">此期間無工作明細。</div>
+        ` : `
+          <div class="space-y-1 max-h-36 overflow-y-auto pr-0.5">
+            ${tl.slice(0, 6).map((t) => `
+              <div class="p-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] space-y-0.5">
+                <div class="flex items-center justify-between gap-1.5">
+                  <span class="font-semibold text-[var(--foreground)] truncate">${esc(t.title)}</span>
+                  <span class="text-[10px] text-[var(--muted-foreground)] shrink-0">${esc(t.badge)} · ${esc(t.date)}</span>
+                </div>
+                ${t.detail ? `<div class="text-[var(--muted-foreground)] break-words">${esc(t.detail)}</div>` : ''}
+              </div>
+            `).join('')}
+            ${tl.length > 6 ? `<div class="text-[var(--muted-foreground)] text-center">…其餘 ${tl.length - 6} 筆將依相同規則去敏顯示</div>` : ''}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
   function renderShareModal() {
     const expPill = (k, lbl) => `<button type="button" data-exp-preset="${k}" class="px-2.5 py-1 rounded-full text-xs font-semibold ${expirePreset === k ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${lbl}</button>`;
 
@@ -7355,8 +7863,8 @@ function openReportShareModal(r, onBackToReport) {
         </div>
 
         <div class="p-3 rounded-2xl bg-[var(--primary-light)]/50 border border-primary-soft text-xs text-[var(--foreground)] space-y-1">
-          <div class="font-bold text-[var(--primary)]">開會投影安全保護</div>
-          <div class="text-[var(--muted-foreground)]">開啟分享連結只會進入「唯讀簡報模式」，自動隱藏所有編輯按鈕、雲端設定、電話、LINE 與內部參考底價。</div>
+          <div class="font-bold text-[var(--primary)]">開會投影最小揭露保護</div>
+          <div class="text-[var(--muted-foreground)]">預設隱藏自由輸入備註內容並自動去敏電話、Email、LINE 與底價；產生連結前請先確認下方預覽內容。</div>
         </div>
 
         ${statusBanner ? `<div class="p-2.5 rounded-xl tint-warning text-xs">${esc(statusBanner)}</div>` : ''}
@@ -7381,13 +7889,37 @@ function openReportShareModal(r, onBackToReport) {
             ${expirePreset === 'custom' ? `<input id="sh-custom-exp" type="datetime-local" value="${esc(customExpire)}" class="mt-1.5" />` : ''}
           </div>
 
+          <div class="p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)] space-y-1.5 text-xs">
+            <div class="font-bold text-[var(--foreground)]">公開欄位控制（最小揭露）</div>
+            <label class="flex items-center gap-2 cursor-pointer select-none">
+              <input id="sh-inc-timeline" type="checkbox" class="w-auto accent-[var(--primary)]" ${includeTimeline ? 'checked' : ''} />
+              <span>公開「期間重點工作明細」清單</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer select-none pl-4 ${includeTimeline ? '' : 'opacity-45'}">
+              <input id="sh-inc-titles" type="checkbox" class="w-auto accent-[var(--primary)]" ${includeTitles ? 'checked' : ''} ${includeTimeline ? '' : 'disabled'} />
+              <span>顯示明細對象／案名（取消勾選則改顯示類別）</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer select-none pl-4 ${includeTimeline ? '' : 'opacity-45'}">
+              <input id="sh-inc-details" type="checkbox" class="w-auto accent-[var(--primary)]" ${includeDetails ? 'checked' : ''} ${includeTimeline ? '' : 'disabled'} />
+              <span>包含自由輸入備註內容（<b>預設關閉</b>，防洩漏客戶姓名／門牌）</span>
+            </label>
+          </div>
+
+          <div class="p-2.5 rounded-xl bg-[var(--card)] border border-primary-soft space-y-1.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-bold text-[var(--primary)]">👁 產生前內容預覽（最終對外可見）</span>
+              <span class="text-[11px] text-[var(--muted-foreground)]">${includeDetails ? '⚠ 含自由備註' : '✓ 最小揭露'}</span>
+            </div>
+            <div id="sh-live-preview">${buildPreSharePreviewHtml()}</div>
+          </div>
+
           <label class="flex items-start gap-2 text-xs cursor-pointer select-none">
             <input id="sh-single-use" type="checkbox" class="mt-0.5 accent-[var(--primary)]" ${singleUseVal ? 'checked' : ''} />
             <span><b>單次閱覽</b>：開啟連結並點擊確認後扣除唯一閱覽次數，防止連結被重複轉傳。</span>
           </label>
 
           <button type="button" id="sh-create-btn" class="w-full py-2.5 rounded-xl text-xs font-bold btn-primary" ${creating ? 'disabled' : ''}>
-            ${creating ? '產生中...' : `🔗 產生簡報分享連結（${shareSourceMode === 'cloud' ? '雲端跨裝置' : '本機瀏覽器'}）`}
+            ${creating ? '產生中...' : `🔗 確認預覽並產生連結（${shareSourceMode === 'cloud' ? '雲端跨裝置' : '本機瀏覽器'}）`}
           </button>
         </div>
 
@@ -7431,7 +7963,14 @@ function openReportShareModal(r, onBackToReport) {
     document.getElementById('m-close').onclick = closeModal;
     const backBtn = document.getElementById('sh-back');
     if (backBtn && onBackToReport) backBtn.onclick = onBackToReport;
-    document.getElementById('sh-title').oninput = (e) => { titleVal = e.target.value; };
+    document.getElementById('sh-title').oninput = (e) => {
+      titleVal = e.target.value;
+      const pv = document.getElementById('sh-live-preview');
+      if (pv) pv.innerHTML = buildPreSharePreviewHtml();
+    };
+    document.getElementById('sh-inc-timeline').onchange = (e) => { includeTimeline = e.target.checked; renderShareModal(); };
+    document.getElementById('sh-inc-titles').onchange = (e) => { includeTitles = e.target.checked; renderShareModal(); };
+    document.getElementById('sh-inc-details').onchange = (e) => { includeDetails = e.target.checked; renderShareModal(); };
     document.getElementById('sh-single-use').onchange = (e) => { singleUseVal = e.target.checked; };
     const ce = document.getElementById('sh-custom-exp');
     if (ce) ce.onchange = (e) => { customExpire = e.target.value; };
@@ -7443,7 +7982,7 @@ function openReportShareModal(r, onBackToReport) {
       if (creating) return;
       creating = true;
       renderShareModal();
-      const snapshot = buildSanitizedReportSnapshot(r, titleVal);
+      const snapshot = buildSanitizedReportSnapshot(r, titleVal, { includeTimeline, includeTitles, includeDetails });
       const expiresAt = computeExpiresAtIso();
       let createdRec = null;
       let createdMode = 'local';

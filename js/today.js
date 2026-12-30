@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.6 — 今日工作台（computeTodayFeed / renderToday / 提醒卡片與提醒編輯彈窗）
+// C.C.LIN.房仲作業系統 v1.1.7 — 今日工作台（computeTodayFeed / renderToday / 提醒卡片與提醒編輯彈窗）
 
 // =========================================================================
 // 6. Today Dashboard Pipeline (Spec Section 5.4 — STRICT ORDER!)
@@ -133,7 +133,9 @@ function ensureAutoReminders() {
 
   if (created.length > 0) {
     try {
+      if (!db.meta) db.meta = {};
       db.meta.updatedAt = today;
+      db.meta.updatedAtMs = Date.now();
       localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
       if (isCloudConfigured()) scheduleAutoCloudPush();
       created.forEach((rem) => {
