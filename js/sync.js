@@ -5526,6 +5526,8 @@ function mergeMasterExcelItems(items, opts) {
     metaUpdated: 0,
     skipped: 0,
     keptDiffSkipped: 0,
+    keptDiffList: [],
+    sharedHouseConflicts: [],
     personalDetected: 0,
     protectedSkipped: 0,
     protectedSkippedList: [],
@@ -5541,6 +5543,134 @@ function mergeMasterExcelItems(items, opts) {
   };
 
   const normCode = (s) => cleanPlaceholder(s).toUpperCase();
+  const normCommConflictKey = (s) => cleanCommunityName(s).replace(/\s+/g, '').replace(/社區$/g, '').toLowerCase();
+  const resolveHouseMatchForPreScan = (raw) => {
+    const extRefNorm = normCode(raw.externalRef);
+    let mListing = null;
+    let mHouse = null;
+    if (extRefNorm) {
+      mListing = db.listings.find((l) => normCode(l.externalRef) === extRefNorm) || null;
+      if (mListing) mHouse = getHouse(mListing.houseId);
+    }
+    if (!mHouse) {
+      const city = cleanPlaceholder(raw.city) || '台北市';
+      const district = cleanPlaceholder(raw.district) || '中山區';
+      const addressRaw = cleanPlaceholder(raw.addressRaw);
+      const regNo = isValidRegNo(raw.buildingRegNo) ? cleanPlaceholder(raw.buildingRegNo) : '';
+      const dups = findDuplicateHouses(regNo, city, district, addressRaw, '');
+      if (dups.length) {
+        mHouse = dups[0].house;
+        if (!mListing) {
+          const candidates = db.listings.filter((l) => l.houseId === mHouse.id);
+          mListing = candidates.find((l) => !normCode(l.externalRef) || (extRefNorm && normCode(l.externalRef) === extRefNorm)) || null;
+        }
+      }
+    }
+    return { mListing, mHouse };
+  };
+
+  // Pre-scan House-level fields across the entire batch to detect 同屋多件 conflicts (e.g. Z1913195 vs Z1800220 sharing one House)
+  const houseFieldBuckets = new Map(); // houseId -> { fieldKey -> Map<normKey, candidateObj> }
+  const pushHouseCand = (mHouse, mListing, raw, fieldKey, normKey, val, display) => {
+    if (!mHouse || !normKey) return;
+    if (!houseFieldBuckets.has(mHouse.id)) houseFieldBuckets.set(mHouse.id, {});
+    const fb = houseFieldBuckets.get(mHouse.id);
+    if (!fb[fieldKey]) fb[fieldKey] = new Map();
+    const sheetName = cleanPlaceholder(raw.sheetName);
+    const extRef = cleanPlaceholder(raw.externalRef);
+    if (!fb[fieldKey].has(normKey)) {
+      fb[fieldKey].set(normKey, {
+        normKey,
+        val,
+        display,
+        listingIds: [],
+        externalRefs: [],
+        sheetNames: [],
+      });
+    }
+    const cand = fb[fieldKey].get(normKey);
+    if (mListing?.id && !cand.listingIds.includes(mListing.id)) cand.listingIds.push(mListing.id);
+    if (extRef && !cand.externalRefs.includes(extRef)) cand.externalRefs.push(extRef);
+    if (sheetName && !cand.sheetNames.includes(sheetName)) cand.sheetNames.push(sheetName);
+  };
+
+  (items || []).forEach((raw) => {
+    if (!raw || typeof raw !== 'object') return;
+    const { mListing, mHouse } = resolveHouseMatchForPreScan(raw);
+    if (!mHouse) return;
+    const district = cleanPlaceholder(raw.district) || '中山區';
+    const addressRaw = cleanPlaceholder(raw.addressRaw);
+    const sheetName = cleanPlaceholder(raw.sheetName);
+    const extRef = cleanPlaceholder(raw.externalRef);
+    const incomingNote = normalizeMasterDiffSnapVal(raw.note, 'viewingRule');
+    const title = cleanPlaceholder(raw.title) || (addressRaw ? `${district} ${addressRaw}` : `${sheetName}物件 ${extRef}`.trim());
+    const incPing = Number(raw.pingTotal) || 0;
+    const pType = PARKING_TYPES.includes(raw.parkingType) ? raw.parkingType : mapParkingType(raw.parkingType);
+    const commName = cleanCommunityName(raw.communityName) || extractCommunityNameFromText(incomingNote);
+
+    if (title) pushHouseCand(mHouse, mListing, raw, 'title', title, title, title);
+    if (incPing > 0) pushHouseCand(mHouse, mListing, raw, 'pingTotal', normalizeMasterDiffSnapVal(incPing, 'pingTotal'), incPing, `${incPing} 坪`);
+    if (pType) pushHouseCand(mHouse, mListing, raw, 'parkingType', pType, pType, pType);
+    if (commName) pushHouseCand(mHouse, mListing, raw, 'community', normCommConflictKey(commName), commName, commName);
+  });
+
+  const HOUSE_FIELD_LABELS = {
+    title: '案名',
+    pingTotal: '權狀總坪',
+    parkingType: '車位',
+    community: '所屬社區',
+  };
+  const sharedHouseConflictMap = new Map(); // `${houseId}::${fieldKey}` -> conflictObj
+  houseFieldBuckets.forEach((fb, houseId) => {
+    const h = getHouse(houseId);
+    if (!h) return;
+    Object.entries(fb).forEach(([fieldKey, candMap]) => {
+      if (candMap.size < 2) return;
+      const candidates = [...candMap.values()];
+      let localVal = '';
+      let localDisplay = '（未填）';
+      let localNorm = '';
+      if (fieldKey === 'title') {
+        localVal = cleanPlaceholder(h.title);
+        localDisplay = localVal || '（未填）';
+        localNorm = localVal;
+      } else if (fieldKey === 'pingTotal') {
+        const lp = Number(h.pingTotal || 0);
+        localVal = lp;
+        localDisplay = lp > 0 ? `${lp} 坪` : '（未填）';
+        localNorm = lp > 0 ? normalizeMasterDiffSnapVal(lp, 'pingTotal') : '';
+      } else if (fieldKey === 'parkingType') {
+        localVal = cleanPlaceholder(h.parkingType);
+        localDisplay = localVal || '無';
+        localNorm = localVal;
+      } else if (fieldKey === 'community') {
+        const bc = h.communityId ? getComm(h.communityId) : null;
+        localVal = bc ? bc.title : '';
+        localDisplay = bc ? bc.title : '（未綁定）';
+        localNorm = bc ? normCommConflictKey(bc.title) : '';
+      }
+      const localMatchesCandidate = Boolean(localNorm && candMap.has(localNorm));
+      const conflictObj = {
+        key: `${houseId}::${fieldKey}`,
+        houseId,
+        addressLabel: `${h.district || ''}${h.addressRaw ? ` ${h.addressRaw}` : ''}`.trim() || houseId,
+        houseTitle: getHouseDisplayTitle(h) || houseId,
+        fieldKey,
+        label: HOUSE_FIELD_LABELS[fieldKey] || fieldKey,
+        localVal,
+        localDisplay,
+        localNorm,
+        localMatchesCandidate,
+        candidates,
+      };
+      sharedHouseConflictMap.set(conflictObj.key, conflictObj);
+      stats.sharedHouseConflicts.push(conflictObj);
+    });
+  });
+
+  // Sort unmatched conflicts first so the user sees them immediately
+  stats.sharedHouseConflicts.sort((a, b) => Number(a.localMatchesCandidate) - Number(b.localMatchesCandidate));
+
   const matchedListingIds = new Set();
   const incomingExtRefs = new Set();
   const incomingAddrKeys = new Set();
@@ -5735,13 +5865,15 @@ function mergeMasterExcelItems(items, opts) {
         });
       }
 
-      // 5) House non-private hardware & community comparison (backfill empty, surface diffs when both non-empty and different)
+      // 5) House non-private hardware & community comparison (backfill empty, surface diffs when both non-empty and different; skip per-listing diffs when 同屋多件 conflict exists to prevent ping-pong overwrites)
       if (matchedHouse) {
+        const hasSharedConflict = (fk) => sharedHouseConflictMap.has(`${matchedHouse.id}::${fk}`);
+
         const localTitle = cleanPlaceholder(matchedHouse.title);
         if (title && !localTitle) {
           matchedHouse.title = title;
           changedMeta = true;
-        } else if (title && localTitle && localTitle !== title) {
+        } else if (title && localTitle && localTitle !== title && !hasSharedConflict('title')) {
           rawFieldDiffs.push({
             key: 'title',
             label: '案名',
@@ -5758,7 +5890,7 @@ function mergeMasterExcelItems(items, opts) {
         if (incPing > 0 && localPing === 0) {
           matchedHouse.pingTotal = incPing;
           changedMeta = true;
-        } else if (incPing > 0 && localPing > 0 && Math.abs(localPing - incPing) >= 0.01) {
+        } else if (incPing > 0 && localPing > 0 && Math.abs(localPing - incPing) >= 0.01 && !hasSharedConflict('pingTotal')) {
           rawFieldDiffs.push({
             key: 'pingTotal',
             label: '權狀總坪',
@@ -5770,10 +5902,10 @@ function mergeMasterExcelItems(items, opts) {
           });
         }
 
-        if (matchedHouse.parkingType === '無' && pType !== '無') {
+        if (matchedHouse.parkingType === '無' && pType !== '無' && !hasSharedConflict('parkingType')) {
           matchedHouse.parkingType = pType;
           changedMeta = true;
-        } else if (pType && matchedHouse.parkingType && matchedHouse.parkingType !== pType) {
+        } else if (pType && matchedHouse.parkingType && matchedHouse.parkingType !== pType && !hasSharedConflict('parkingType')) {
           rawFieldDiffs.push({
             key: 'parkingType',
             label: '車位',
@@ -5785,13 +5917,13 @@ function mergeMasterExcelItems(items, opts) {
           });
         }
 
-        if (!matchedHouse.communityId && commName) {
+        if (!matchedHouse.communityId && commName && !hasSharedConflict('community')) {
           const cid = resolveCommunityForHouse(commName, city || matchedHouse.city, district || matchedHouse.district, addressRaw || matchedHouse.addressRaw, matchedHouse.id);
           if (cid) {
             matchedHouse.communityId = cid;
             changedMeta = true;
           }
-        } else if (matchedHouse.communityId && commName) {
+        } else if (matchedHouse.communityId && commName && !hasSharedConflict('community')) {
           const boundComm = getComm(matchedHouse.communityId);
           if (!boundComm || !isCommunityNameMatch(boundComm, commName)) {
             rawFieldDiffs.push({
@@ -5821,6 +5953,20 @@ function mergeMasterExcelItems(items, opts) {
         : rawFieldDiffs.filter((fObj) => {
             if (shouldSkipKeptMasterDiff(matchedListing.id, fObj)) {
               stats.keptDiffSkipped++;
+              stats.keptDiffList.push({
+                listingId: matchedListing.id,
+                houseId: matchedHouse?.id || '',
+                title: getHouseDisplayTitle(matchedHouse) || title,
+                externalRef: matchedListing.externalRef || extRef,
+                sheetName: sheetName || matchedListing.syncSheet || '',
+                key: fObj.key,
+                label: fObj.label,
+                localDisplay: fObj.localDisplay,
+                incomingDisplay: fObj.incomingDisplay,
+                localVal: fObj.localVal,
+                incomingVal: fObj.incomingVal,
+                resolution: '',
+              });
               return false;
             }
             return true;
@@ -6026,6 +6172,8 @@ function openMasterExcelSyncModal() {
   let lastResult = null;
   let lastError = '';
   let correctionMsg = '';
+  let showKeptDetails = false;
+  let showSharedDetails = false;
 
   function renderSyncModal() {
     // v1.1.4：重繪總表同步彈窗前先保存外層與差異／下架清單捲軸位置，避免點選「保留目前／套用總表」後跳回頂部
@@ -6035,10 +6183,17 @@ function openMasterExcelSyncModal() {
     const savedDiffScroll = prevDiffScrollEl ? prevDiffScrollEl.scrollTop : 0;
     const prevMissScrollEl = document.getElementById('ms-miss-scroll');
     const savedMissScroll = prevMissScrollEl ? prevMissScrollEl.scrollTop : 0;
+    const prevKeptScrollEl = document.getElementById('ms-kept-scroll');
+    const savedKeptScroll = prevKeptScrollEl ? prevKeptScrollEl.scrollTop : 0;
+    const prevSharedScrollEl = document.getElementById('ms-shared-scroll');
+    const savedSharedScroll = prevSharedScrollEl ? prevSharedScrollEl.scrollTop : 0;
 
     const pendingPersonalCount = (db.listings || []).filter((l) => l.source !== '個人' && isPersonalAgentMatch(l.viewingRule)).length;
     const diffList = lastResult?.stats?.diffList || [];
     const unhandledDiffCount = diffList.filter((d) => !d.resolution).length;
+    const keptList = lastResult?.stats?.keptDiffList || [];
+    const sharedList = lastResult?.stats?.sharedHouseConflicts || [];
+    const unmatchedSharedCount = sharedList.filter((c) => !c.localMatchesCandidate).length;
     const missingList = lastResult?.stats?.missingListings || [];
     const unhandledMissingCount = missingList.filter((m) => !m.handledAs).length;
 
@@ -6153,11 +6308,82 @@ function openMasterExcelSyncModal() {
               </div>
               <div class="flex flex-wrap gap-1.5 text-[11px] text-[var(--muted-foreground)]">
                 ${Object.entries(lastResult.sheetStats || {}).map(([k, v]) => `<span class="px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)]">${esc(k)}：<b>${v}</b> 筆</span>`).join('')}
-                ${lastResult.stats.keptDiffSkipped > 0 ? `<span class="px-2 py-0.5 rounded-full tint-muted font-semibold">✓ 已保留略過：<b>${lastResult.stats.keptDiffSkipped}</b> 欄</span>` : ''}
+                ${keptList.length > 0 ? `<button type="button" id="ms-toggle-kept" class="px-2 py-0.5 rounded-full tint-muted font-semibold hover:border hover:border-[var(--primary)]">✓ 已保留略過：<b>${keptList.length}</b> 欄 ${showKeptDetails ? '收合▴' : '檢視▾'}</button>` : ''}
+                ${sharedList.length > 0 ? `<button type="button" id="ms-toggle-shared" class="px-2 py-0.5 rounded-full ${unmatchedSharedCount > 0 ? 'tint-warning border border-warning-soft' : 'tint-primary'} font-semibold">⇄ 同屋多件並存：<b>${sharedList.length}</b> 項 ${showSharedDetails ? '收合▴' : '檢視▾'}</button>` : ''}
                 ${lastResult.stats.personalDetected > 0 ? `<span class="px-2 py-0.5 rounded-full tint-success font-bold">✨ 辨識個人案（佳麒）：${lastResult.stats.personalDetected} 筆</span>` : ''}
                 ${(lastResult.stats.communitiesCreated > 0 || lastResult.stats.housesLinkedCommunity > 0) ? `<span class="px-2 py-0.5 rounded-full tint-primary font-bold">🏢 關聯社區：${lastResult.stats.housesLinkedCommunity} 筆（新建 ${lastResult.stats.communitiesCreated} 個${lastResult.stats.communitiesMatchedByAddress > 0 ? `・地址相似 ${lastResult.stats.communitiesMatchedByAddress} 筆` : ''}）</span>` : ''}
                 ${Object.keys(getMasterSyncKeepMap()).length > 0 ? `<button type="button" id="ms-reset-kept" class="px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)] hover:border-[var(--primary)] hover:text-[var(--primary)]">↺ 重設保留紀錄 (${Object.keys(getMasterSyncKeepMap()).length})</button>` : ''}
               </div>
+
+              ${showKeptDetails && keptList.length > 0 ? `
+                <div class="p-3 rounded-xl border border-[var(--border)] bg-[var(--card)] space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-1.5">
+                    <div class="font-bold text-[var(--foreground)]">✓ 已保留略過的欄位（${keptList.length} 欄）</div>
+                    <button type="button" id="ms-kept-close" class="text-[11px] text-[var(--muted-foreground)] hover:text-[var(--primary)]">收合</button>
+                  </div>
+                  <div class="text-[11px] text-[var(--muted-foreground)]">以下項目先前曾點選「保留目前」，因本地與總表值皆未變動故自動略過；可隨時改套用總表或恢復待確認：</div>
+                  <div id="ms-kept-scroll" class="max-h-56 overflow-y-auto space-y-1.5 pr-0.5">
+                    ${keptList.map((kItem, kIdx) => `
+                      <div class="p-2 rounded-lg bg-[var(--background)] border border-[var(--card-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-[11px]">
+                        <div class="min-w-0 space-y-0.5">
+                          <div class="font-bold text-[var(--foreground)] truncate">${esc(kItem.title)} ${kItem.externalRef ? `<span class="font-normal text-[var(--muted-foreground)]">（${esc(kItem.externalRef)}）</span>` : ''}・${esc(kItem.label)}</div>
+                          <div class="flex flex-wrap items-center gap-x-2">
+                            <span class="text-[var(--muted-foreground)]">目前：<b class="text-[var(--foreground)]">${esc(kItem.localDisplay)}</b></span>
+                            <span class="text-[var(--muted-foreground)]">vs.</span>
+                            <span class="text-[var(--primary)]">總表：<b>${esc(kItem.incomingDisplay)}</b></span>
+                          </div>
+                        </div>
+                        <div class="flex items-center gap-1 shrink-0">
+                          ${kItem.resolution ? `
+                            <span class="px-2 py-0.5 rounded-full font-bold ${kItem.resolution === 'excel' ? 'tint-success' : 'tint-primary'}">${kItem.resolution === 'excel' ? '✓ 已改套用總表' : '↩ 已恢復待確認'}</span>
+                          ` : `
+                            <button type="button" data-ms-kept-idx="${kIdx}" data-ms-kept-act="excel" class="px-2 py-1 rounded-lg font-bold btn-primary">改套用總表</button>
+                            <button type="button" data-ms-kept-idx="${kIdx}" data-ms-kept-act="undo" class="px-2 py-1 rounded-lg font-semibold bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]">恢復待確認</button>
+                          `}
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                </div>
+              ` : ''}
+
+              ${showSharedDetails && sharedList.length > 0 ? `
+                <div class="p-3 rounded-xl border ${unmatchedSharedCount > 0 ? 'border-warning-soft' : 'border-primary-soft'} bg-[var(--card)] space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-1.5">
+                    <div class="font-bold ${unmatchedSharedCount > 0 ? 'text-[var(--warning)]' : 'text-[var(--primary)]'}">⇄ 同屋多件欄位並存（已防互相覆蓋：${sharedList.length} 項）</div>
+                    <button type="button" id="ms-shared-close" class="text-[11px] text-[var(--muted-foreground)] hover:text-[var(--primary)]">收合</button>
+                  </div>
+                  <div class="text-[11px] text-[var(--muted-foreground)]">同一門牌房屋在總表中有多筆不同案編且欄位寫法不同，系統已防止「全部套用」時互相覆蓋迴圈；可於下方自由指定要顯示在主檔的值：</div>
+                  <div id="ms-shared-scroll" class="max-h-64 overflow-y-auto space-y-2 pr-0.5">
+                    ${sharedList.map((sc, sIdx) => `
+                      <div class="p-2.5 rounded-xl bg-[var(--background)] border ${sc.localMatchesCandidate ? 'border-[var(--border)]' : 'border-warning-soft'} space-y-1.5 text-[11px]">
+                        <div class="flex flex-wrap items-center justify-between gap-1">
+                          <div class="font-bold text-[var(--foreground)]">${esc(sc.addressLabel)}・${esc(sc.label)}</div>
+                          <span class="px-1.5 py-0.5 rounded-full font-bold ${sc.localMatchesCandidate ? 'tint-success' : 'tint-warning'}">${sc.localMatchesCandidate ? '已採用其中一筆' : '目前值與總表皆不同'}</span>
+                        </div>
+                        <div class="text-[var(--muted-foreground)]">目前主檔：<b class="text-[var(--foreground)]">${esc(sc.localDisplay)}</b></div>
+                        <div class="space-y-1">
+                          ${(sc.candidates || []).map((cand, cIdx) => {
+                            const isCurrent = Boolean(sc.localNorm && sc.localNorm === cand.normKey);
+                            return `
+                              <div class="p-1.5 rounded-lg bg-[var(--card)] border ${isCurrent ? 'border-[var(--primary)]' : 'border-[var(--card-border)]'} flex flex-wrap items-center justify-between gap-1.5">
+                                <div class="min-w-0">
+                                  <span class="font-bold text-[var(--foreground)]">${esc(cand.display)}</span>
+                                  ${cand.externalRefs?.length ? `<span class="text-[var(--muted-foreground)]">（${esc(cand.externalRefs.join('、'))}）</span>` : ''}
+                                </div>
+                                ${isCurrent
+                                  ? `<span class="px-2 py-0.5 rounded-full font-bold tint-primary shrink-0">✓ 目前採用</span>`
+                                  : `<button type="button" data-ms-shared-idx="${sIdx}" data-ms-shared-cand="${cIdx}" class="px-2 py-0.5 rounded-lg font-bold btn-primary shrink-0">採用此值</button>`
+                                }
+                              </div>
+                            `;
+                          }).join('')}
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                </div>
+              ` : ''}
 
               ${diffList.length > 0 ? `
                 <div class="p-3 rounded-xl border border-warning-soft bg-[var(--card)] space-y-2.5">
@@ -6280,7 +6506,7 @@ function openMasterExcelSyncModal() {
       </div>
     `);
 
-    // 還原外層彈窗與差異／下架清單捲軸位置，避免點選「保留目前／套用總表」後跳回頂部
+    // 還原外層彈窗與差異／下架／已略過／同屋多件清單捲軸位置，避免點選後跳回頂部
     const restoreSyncScroll = () => {
       const mb = document.getElementById('modal-box');
       if (mb && savedModalScroll > 0) mb.scrollTop = savedModalScroll;
@@ -6288,6 +6514,10 @@ function openMasterExcelSyncModal() {
       if (ds && savedDiffScroll > 0) ds.scrollTop = savedDiffScroll;
       const ms = document.getElementById('ms-miss-scroll');
       if (ms && savedMissScroll > 0) ms.scrollTop = savedMissScroll;
+      const ks = document.getElementById('ms-kept-scroll');
+      if (ks && savedKeptScroll > 0) ks.scrollTop = savedKeptScroll;
+      const ss = document.getElementById('ms-shared-scroll');
+      if (ss && savedSharedScroll > 0) ss.scrollTop = savedSharedScroll;
     };
     restoreSyncScroll();
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restoreSyncScroll);
@@ -6336,6 +6566,15 @@ function openMasterExcelSyncModal() {
     const forceEl = document.getElementById('ms-force-overwrite');
     if (forceEl) forceEl.onchange = () => { forceOverwriteProtected = forceEl.checked; };
 
+    const toggleKeptBtn = document.getElementById('ms-toggle-kept');
+    if (toggleKeptBtn) toggleKeptBtn.onclick = () => { showKeptDetails = !showKeptDetails; renderSyncModal(); };
+    const keptCloseBtn = document.getElementById('ms-kept-close');
+    if (keptCloseBtn) keptCloseBtn.onclick = () => { showKeptDetails = false; renderSyncModal(); };
+    const toggleSharedBtn = document.getElementById('ms-toggle-shared');
+    if (toggleSharedBtn) toggleSharedBtn.onclick = () => { showSharedDetails = !showSharedDetails; renderSyncModal(); };
+    const sharedCloseBtn = document.getElementById('ms-shared-close');
+    if (sharedCloseBtn) sharedCloseBtn.onclick = () => { showSharedDetails = false; renderSyncModal(); };
+
     const resetKeptBtn = document.getElementById('ms-reset-kept');
     if (resetKeptBtn) resetKeptBtn.onclick = () => {
       const cnt = Object.keys(getMasterSyncKeepMap()).length;
@@ -6344,6 +6583,119 @@ function openMasterExcelSyncModal() {
       persist(`已清除 ${cnt} 筆總表「保留目前」紀錄，下次同步將重新比對`);
       renderSyncModal();
     };
+
+    // Kept-local skipped items actions (apply Excel now or restore back to pending diff list)
+    document.querySelectorAll('[data-ms-kept-idx]').forEach((btn) => {
+      btn.onclick = () => {
+        const kIdx = Number(btn.dataset.msKeptIdx);
+        const act = btn.dataset.msKeptAct;
+        const kItem = lastResult?.stats?.keptDiffList?.[kIdx];
+        if (!kItem || kItem.resolution) return;
+        clearMasterDiffKeep(kItem.listingId, kItem.key);
+        if (act === 'excel') {
+          const fObj = {
+            key: kItem.key,
+            label: kItem.label,
+            localDisplay: kItem.localDisplay,
+            incomingDisplay: kItem.incomingDisplay,
+            localVal: kItem.localVal,
+            incomingVal: kItem.incomingVal,
+            resolution: '',
+          };
+          const diffStub = {
+            listingId: kItem.listingId,
+            houseId: kItem.houseId,
+            title: kItem.title,
+            externalRef: kItem.externalRef,
+            sheetName: kItem.sheetName,
+            fields: [fObj],
+            resolution: '',
+          };
+          if (applyMasterDiffField(diffStub, fObj)) {
+            kItem.resolution = 'excel';
+            persist(`✓ 已改套用「${kItem.title}」的總表${kItem.label}`);
+            render();
+          }
+        } else {
+          kItem.resolution = 'undo';
+          const list = lastResult?.stats?.diffList;
+          if (Array.isArray(list)) {
+            let target = list.find((d) => d.listingId === kItem.listingId);
+            const fObj = {
+              key: kItem.key,
+              label: kItem.label,
+              localDisplay: kItem.localDisplay,
+              incomingDisplay: kItem.incomingDisplay,
+              localVal: kItem.localVal,
+              incomingVal: kItem.incomingVal,
+              resolution: '',
+            };
+            if (!target) {
+              const lObj = getListing(kItem.listingId);
+              const syncProt = lObj ? isListingSyncProtected(lObj) : { protected: false, reasons: [] };
+              target = {
+                listingId: kItem.listingId,
+                houseId: kItem.houseId,
+                title: kItem.title,
+                externalRef: kItem.externalRef,
+                source: lObj?.source || '',
+                sheetName: kItem.sheetName,
+                isProtected: syncProt.protected,
+                protectReasons: syncProt.reasons,
+                fields: [],
+                resolution: '',
+              };
+              list.push(target);
+              lastResult.stats.diffCount = list.length;
+            } else if (target.resolution) {
+              target.resolution = '';
+            }
+            if (!target.fields.some((f) => f.key === kItem.key)) target.fields.push(fObj);
+          }
+          persist(`↩ 已將「${kItem.title}」的${kItem.label}恢復至待確認清單`);
+        }
+        renderSyncModal();
+      };
+    });
+
+    // Shared-House multi-listing conflict candidate selection (prevents ping-pong overwrites)
+    document.querySelectorAll('[data-ms-shared-idx]').forEach((btn) => {
+      btn.onclick = () => {
+        const sIdx = Number(btn.dataset.msSharedIdx);
+        const cIdx = Number(btn.dataset.msSharedCand);
+        const sc = lastResult?.stats?.sharedHouseConflicts?.[sIdx];
+        const cand = sc?.candidates?.[cIdx];
+        if (!sc || !cand) return;
+        const fObj = {
+          key: sc.fieldKey,
+          label: sc.label,
+          localDisplay: sc.localDisplay,
+          incomingDisplay: cand.display,
+          localVal: sc.localVal,
+          incomingVal: cand.val,
+          resolution: '',
+        };
+        const diffStub = {
+          listingId: cand.listingIds?.[0] || '',
+          houseId: sc.houseId,
+          title: sc.houseTitle || sc.addressLabel,
+          externalRef: cand.externalRefs?.join('、') || '',
+          sheetName: cand.sheetNames?.[0] || '',
+          fields: [fObj],
+          resolution: '',
+        };
+        if (applyMasterDiffField(diffStub, fObj)) {
+          sc.localVal = cand.val;
+          sc.localDisplay = cand.display;
+          sc.localNorm = cand.normKey;
+          sc.localMatchesCandidate = true;
+          if (sc.fieldKey === 'title') sc.houseTitle = cand.display;
+          persist(`✓ 已將「${sc.addressLabel}」的${sc.label}設為「${cand.display}」（不會與同屋另一筆互相覆蓋）`);
+          render();
+          renderSyncModal();
+        }
+      };
+    });
 
     // Per-field diff actions
     document.querySelectorAll('[data-ms-df-item]').forEach((btn) => {
@@ -6534,9 +6886,12 @@ function openMasterExcelSyncModal() {
           stats,
         };
         if (stats.firstListingId && !ui.selectedListingId) ui.selectedListingId = stats.firstListingId;
+        showKeptDetails = false;
+        showSharedDetails = (stats.sharedHouseConflicts || []).some((c) => !c.localMatchesCandidate);
         const diffMsg = stats.diffList.length ? `・⚖ 有差異 ${stats.diffList.length} 筆待確認` : '';
+        const sharedMsg = (stats.sharedHouseConflicts || []).length ? `・⇄ 同屋多件並存 ${stats.sharedHouseConflicts.length} 項` : '';
         const missMsg = stats.missingListings.length ? `・⚠ 疑似下架 ${stats.missingListings.length} 筆` : '';
-        persist(`📥 總表同步完成：新增 ${stats.added}、補齊 ${stats.metaUpdated}、無異動 ${stats.skipped}${diffMsg}${missMsg}`);
+        persist(`📥 總表同步完成：新增 ${stats.added}、補齊 ${stats.metaUpdated}、無異動 ${stats.skipped}${diffMsg}${sharedMsg}${missMsg}`);
         render();
       } catch (err) {
         lastError = err?.message || '同步過程發生錯誤，請確認網路與 GAS 設定。';
