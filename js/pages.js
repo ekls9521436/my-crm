@@ -2691,7 +2691,77 @@ function getAnalysisPublicCaseForShare(fallbackArea) {
   };
 }
 
-function buildMarketSharePayload(scope, area, caseMode) {
+function calcMarketPriceAdviceAnchors(sizePing, districtName, buildingType, marketData, isRental = false) {
+  if (isRental === true || isNonResidentialMarketType(buildingType)) return null;
+  const sz = toNullableNumber(sizePing);
+  if (sz === null || sz <= 0) return null;
+  const areaHit = resolveMarketAreaForAnalysis(districtName, marketData);
+  const typeKey = normalizeMarketTypeKey(buildingType) || '其他';
+  const dObj = areaHit?.data || null;
+  const refAvg = dObj?.avgUnitPrice ? toNullableNumber(dObj.avgUnitPrice[typeKey]) : null;
+  if (refAvg === null || refAvg <= 0) return null;
+  const sweetUnitLow = refAvg * 0.95;
+  const sweetUnitHigh = refAvg;
+  const negoUnitLow = refAvg * 1.10;
+  const negoUnitHigh = refAvg * 1.15;
+  const resistUnit = refAvg * 1.15;
+  return {
+    size: sz,
+    distLabel: areaHit ? areaHit.label : (districtName || '該區'),
+    typeKey,
+    refAvg,
+    sweet: {
+      unitLow: sweetUnitLow,
+      unitHigh: sweetUnitHigh,
+      totalLow: Math.round(sweetUnitLow * sz),
+      totalHigh: Math.round(sweetUnitHigh * sz),
+    },
+    nego: {
+      unitLow: negoUnitLow,
+      unitHigh: negoUnitHigh,
+      totalLow: Math.round(negoUnitLow * sz),
+      totalHigh: Math.round(negoUnitHigh * sz),
+    },
+    resist: {
+      unit: resistUnit,
+      total: Math.round(resistUnit * sz),
+    },
+  };
+}
+
+function renderMarketPriceAdviceCards(anchors) {
+  if (!anchors) return '';
+  return `
+    <div class="space-y-2 pt-1">
+      <div class="flex flex-wrap items-center justify-between gap-1 text-xs">
+        <span class="font-bold text-[var(--primary)]">💡 參考定價建議</span>
+        <span class="text-[11px] text-[var(--muted-foreground)] tabular-nums">依 ${esc(anchors.distLabel)} ${esc(anchors.typeKey)}均價 ${anchors.refAvg.toFixed(1)} 萬/坪 × ${anchors.size} 坪換算</span>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div class="p-3 rounded-xl border border-primary-soft tint-success space-y-1">
+          <div class="text-xs font-bold text-[var(--primary)]">搶手甜蜜價</div>
+          <div class="text-[11px] text-[var(--muted-foreground)]">均價 -5% ～ 0%</div>
+          <div class="text-base font-extrabold text-[var(--foreground)] tabular-nums">${anchors.sweet.totalLow.toLocaleString()} ～ ${anchors.sweet.totalHigh.toLocaleString()} <span class="text-xs font-normal">萬</span></div>
+          <div class="text-[11px] text-[var(--muted-foreground)] tabular-nums">單價 ${anchors.sweet.unitLow.toFixed(1)} ～ ${anchors.sweet.unitHigh.toFixed(1)} 萬/坪</div>
+        </div>
+        <div class="p-3 rounded-xl border border-amber-300/70 bg-amber-50/70 space-y-1">
+          <div class="text-xs font-bold text-amber-800">合理議價上限</div>
+          <div class="text-[11px] text-amber-700/90">均價 +10% ～ +15%</div>
+          <div class="text-base font-extrabold text-[var(--foreground)] tabular-nums">${anchors.nego.totalLow.toLocaleString()} ～ ${anchors.nego.totalHigh.toLocaleString()} <span class="text-xs font-normal">萬</span></div>
+          <div class="text-[11px] text-[var(--muted-foreground)] tabular-nums">單價 ${anchors.nego.unitLow.toFixed(1)} ～ ${anchors.nego.unitHigh.toFixed(1)} 萬/坪</div>
+        </div>
+        <div class="p-3 rounded-xl border border-red-300/70 bg-red-50/70 space-y-1">
+          <div class="text-xs font-bold text-red-700">抗性警戒線</div>
+          <div class="text-[11px] text-red-600/90">高於均價 +15%</div>
+          <div class="text-base font-extrabold text-red-700 tabular-nums">&gt; ${anchors.resist.total.toLocaleString()} <span class="text-xs font-normal">萬</span></div>
+          <div class="text-[11px] text-[var(--muted-foreground)] tabular-nums">單價 &gt; ${anchors.resist.unit.toFixed(1)} 萬/坪</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function buildMarketSharePayload(scope, area, caseMode, includePriceAdvice = false) {
   const safeScope = scope === 'ntpc' || scope === 'national' ? scope : 'taipei';
   const safeMode = ['none', 'prop', 'analysis'].includes(caseMode) ? caseMode : 'none';
   let caseData = null;
@@ -2700,13 +2770,15 @@ function buildMarketSharePayload(scope, area, caseMode) {
   } else if (safeMode === 'analysis') {
     caseData = getAnalysisPublicCaseForShare(area);
   }
+  const finalMode = caseData ? safeMode : 'none';
   return {
     type: 'market',
     v: 1,
     scope: safeScope,
     area: String(area || '').trim(),
-    caseMode: caseData ? safeMode : 'none',
+    caseMode: finalMode,
     caseData,
+    includePriceAdvice: finalMode !== 'none' && Boolean(includePriceAdvice),
     ownerLabel: db.meta?.owner || 'C.C.LIN',
     storeLabel: db.meta?.store || '',
     generatedAt: todayStr(),
@@ -2719,7 +2791,7 @@ function buildMarketShareUrl(payload) {
   return `${base}#share=market&d=${encoded}`;
 }
 
-function buildMarketShareLineText(scope, area, caseMode, marketData) {
+function buildMarketShareLineText(scope, area, caseMode, marketData, includePriceAdvice = false) {
   const view = resolveMarketAreaSummaryByScope(scope, area, marketData);
   const distData = view.summary;
   const refLabel = formatMarketRefWindowLabel(marketData, distData);
@@ -2766,7 +2838,7 @@ function buildMarketShareLineText(scope, area, caseMode, marketData) {
     }
   }
 
-  const payload = buildMarketSharePayload(scope, area, caseMode);
+  const payload = buildMarketSharePayload(scope, area, caseMode, includePriceAdvice);
   if (payload.caseMode !== 'none' && payload.caseData) {
     const c = payload.caseData;
     const specBits = [
@@ -2794,6 +2866,15 @@ function buildMarketShareLineText(scope, area, caseMode, marketData) {
       const sign = insight.diffPct >= 0 ? '+' : '';
       lines.push(`・換算單價：${insight.unitPrice.toFixed(1)} 萬/坪（vs. 同類均價 ${insight.refAvg.toFixed(1)} 萬/坪，${sign}${insight.diffPct.toFixed(1)}%）`);
     }
+    if (payload.includePriceAdvice && fit.state !== 'excluded') {
+      const anchors = calcMarketPriceAdviceAnchors(c.size, c.district || area, c.buildingType, marketData, Boolean(c.isRental));
+      if (anchors) {
+        lines.push(`・價格建議（依 ${anchors.distLabel} ${anchors.typeKey}均價 ${anchors.refAvg.toFixed(1)} 萬/坪 × ${anchors.size} 坪）：`);
+        lines.push(`  ├ 搶手甜蜜價（-5%～0%）：${anchors.sweet.totalLow.toLocaleString()}～${anchors.sweet.totalHigh.toLocaleString()} 萬（${anchors.sweet.unitLow.toFixed(1)}～${anchors.sweet.unitHigh.toFixed(1)} 萬/坪）`);
+        lines.push(`  ├ 合理議價上限（+10%～+15%）：${anchors.nego.totalLow.toLocaleString()}～${anchors.nego.totalHigh.toLocaleString()} 萬（${anchors.nego.unitLow.toFixed(1)}～${anchors.nego.unitHigh.toFixed(1)} 萬/坪）`);
+        lines.push(`  └ 抗性警戒線（>+15%）：高於 ${anchors.resist.total.toLocaleString()} 萬（> ${anchors.resist.unit.toFixed(1)} 萬/坪）`);
+      }
+    }
     const ageTip = buildHighAgeNoticeText(c.age);
     if (ageTip) lines.push(`・屋齡提醒：${ageTip}`);
   }
@@ -2816,6 +2897,7 @@ function openMarketShareModal() {
   let selArea = getDashboardSelectedAreaName();
   const propCase = getSelectedPropPublicCaseForShare();
   let selCaseMode = 'none'; // 'none' | 'prop' | 'analysis'
+  let includePriceAdvice = false;
 
   function renderShareModal() {
     const view = resolveMarketAreaSummaryByScope(selScope, selArea, data);
@@ -2828,6 +2910,15 @@ function openMarketShareModal() {
       analysisTarget.price ? `${analysisTarget.price}萬` : '',
       analysisTarget.size ? `${analysisTarget.size}坪` : '',
     ].filter(Boolean).join('・');
+
+    const priceAdviceToggleHtml = `
+      <div class="mt-2 pt-2 border-t border-black/5 flex justify-end">
+        <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--primary)] cursor-pointer select-none" onclick="event.stopPropagation()">
+          <input type="checkbox" id="chk-mshare-price-advice" ${includePriceAdvice ? 'checked' : ''} class="!w-3.5 !h-3.5 accent-[var(--primary)]" />
+          <span>帶入價格建議</span>
+        </label>
+      </div>
+    `;
 
     openModal(`
       <div class="space-y-4">
@@ -2866,20 +2957,26 @@ function openMarketShareModal() {
               <input type="radio" name="mshare-case" value="none" ${selCaseMode === 'none' ? 'checked' : ''} class="!w-4 !h-4 accent-[var(--primary)]" />
               <span class="font-semibold text-[var(--foreground)]">不含分析案件</span>
             </label>
-            <label class="flex items-center gap-2 p-2.5 rounded-xl border transition ${!propCase ? 'opacity-50 cursor-not-allowed border-[var(--border)] bg-[var(--background)]' : selCaseMode === 'prop' ? 'cursor-pointer border-[var(--primary)] bg-[var(--primary-light)]/60' : 'cursor-pointer border-[var(--border)] bg-[var(--background)]'}">
-              <input type="radio" name="mshare-case" value="prop" ${selCaseMode === 'prop' ? 'checked' : ''} ${!propCase ? 'disabled' : ''} class="!w-4 !h-4 accent-[var(--primary)]" />
-              <div class="min-w-0 flex-1">
-                <div class="font-semibold text-[var(--foreground)]">帶入目前物件</div>
-                <div class="text-[11px] text-[var(--muted-foreground)] truncate">${propCase ? esc(`${propCase.title}（${[propCase.district, propCase.price ? `${propCase.price}萬` : '', propCase.size ? `${propCase.size}坪` : ''].filter(Boolean).join('・')}）`) : '尚無可選物件'}</div>
-              </div>
-            </label>
-            <label class="flex items-center gap-2 p-2.5 rounded-xl border cursor-pointer transition ${selCaseMode === 'analysis' ? 'border-[var(--primary)] bg-[var(--primary-light)]/60' : 'border-[var(--border)] bg-[var(--background)]'}">
-              <input type="radio" name="mshare-case" value="analysis" ${selCaseMode === 'analysis' ? 'checked' : ''} class="!w-4 !h-4 accent-[var(--primary)]" />
-              <div class="min-w-0 flex-1">
-                <div class="font-semibold text-[var(--foreground)]">帶入目前市場分析</div>
-                <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(analysisPreview)}${analysisHasExtra ? '' : '（僅區域與建物類型）'}</div>
-              </div>
-            </label>
+            <div class="p-2.5 rounded-xl border transition ${!propCase ? 'opacity-50 border-[var(--border)] bg-[var(--background)]' : selCaseMode === 'prop' ? 'border-[var(--primary)] bg-[var(--primary-light)]/60' : 'border-[var(--border)] bg-[var(--background)]'}">
+              <label class="flex items-center gap-2 ${!propCase ? 'cursor-not-allowed' : 'cursor-pointer'}">
+                <input type="radio" name="mshare-case" value="prop" ${selCaseMode === 'prop' ? 'checked' : ''} ${!propCase ? 'disabled' : ''} class="!w-4 !h-4 accent-[var(--primary)]" />
+                <div class="min-w-0 flex-1">
+                  <div class="font-semibold text-[var(--foreground)]">帶入目前物件</div>
+                  <div class="text-[11px] text-[var(--muted-foreground)] truncate">${propCase ? esc(`${propCase.title}（${[propCase.district, propCase.price ? `${propCase.price}萬` : '', propCase.size ? `${propCase.size}坪` : ''].filter(Boolean).join('・')}）`) : '尚無可選物件'}</div>
+                </div>
+              </label>
+              ${selCaseMode === 'prop' && propCase ? priceAdviceToggleHtml : ''}
+            </div>
+            <div class="p-2.5 rounded-xl border transition ${selCaseMode === 'analysis' ? 'border-[var(--primary)] bg-[var(--primary-light)]/60' : 'border-[var(--border)] bg-[var(--background)]'}">
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="radio" name="mshare-case" value="analysis" ${selCaseMode === 'analysis' ? 'checked' : ''} class="!w-4 !h-4 accent-[var(--primary)]" />
+                <div class="min-w-0 flex-1">
+                  <div class="font-semibold text-[var(--foreground)]">帶入目前市場分析</div>
+                  <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(analysisPreview)}${analysisHasExtra ? '' : '（僅區域與建物類型）'}</div>
+                </div>
+              </label>
+              ${selCaseMode === 'analysis' ? priceAdviceToggleHtml : ''}
+            </div>
           </div>
         </div>
 
@@ -2909,11 +3006,18 @@ function openMarketShareModal() {
     document.querySelectorAll('input[name="mshare-case"]').forEach((r) => {
       r.onchange = () => {
         selCaseMode = r.value;
+        if (selCaseMode === 'none') includePriceAdvice = false;
         renderShareModal();
       };
     });
+    const chkAdvice = document.getElementById('chk-mshare-price-advice');
+    if (chkAdvice) {
+      chkAdvice.onchange = () => {
+        includePriceAdvice = Boolean(chkAdvice.checked);
+      };
+    }
     document.getElementById('btn-mshare-copy-url').onclick = () => {
-      const payload = buildMarketSharePayload(selScope, selArea, selCaseMode);
+      const payload = buildMarketSharePayload(selScope, selArea, selCaseMode, includePriceAdvice);
       const url = buildMarketShareUrl(payload);
       if (navigator.clipboard?.writeText) {
         navigator.clipboard.writeText(url).then(() => showToast('已複製市調分享連結')).catch(() => showToast('已產生市調分享連結'));
@@ -2923,7 +3027,7 @@ function openMarketShareModal() {
       closeModal();
     };
     document.getElementById('btn-mshare-copy-line').onclick = () => {
-      const text = buildMarketShareLineText(selScope, selArea, selCaseMode, data);
+      const text = buildMarketShareLineText(selScope, selArea, selCaseMode, data, includePriceAdvice);
       if (navigator.clipboard?.writeText) {
         navigator.clipboard.writeText(text).then(() => showToast('已複製 LINE 文字摘要')).catch(() => showToast('已產生 LINE 文字摘要'));
       } else {

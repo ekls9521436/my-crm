@@ -532,7 +532,15 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
       </div>
     `;
 
+    const showPriceAdvice = payload.includePriceAdvice === true;
+    const priceAdviceAnchors = showPriceAdvice && typeof calcMarketPriceAdviceAnchors === 'function'
+      ? calcMarketPriceAdviceAnchors(target.size, target.district || payload.area, target.buildingType, marketData, target.isRental)
+      : null;
+
     if (payload.caseMode === 'analysis') {
+      const adviceHtml = priceAdviceAnchors && typeof renderMarketPriceAdviceCards === 'function'
+        ? renderMarketPriceAdviceCards(priceAdviceAnchors)
+        : '';
       caseSectionHtml = `
         <section class="card p-4 sm:p-5 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -540,6 +548,7 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
             ${publishBadgeHtml}
           </div>
           ${specsHtml}
+          ${adviceHtml}
           ${renderMarketAnalysisReport(target, marketData)}
         </section>
       `;
@@ -550,6 +559,9 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
         ? null
         : calcUnitPriceDiffInsight(target.price, target.size, target.district, target.buildingType, marketData);
       const compositeHtml = isExcluded ? '' : renderMarketPropCompositeSummary(target, marketData);
+      const adviceHtml = (!isExcluded && priceAdviceAnchors && typeof renderMarketPriceAdviceCards === 'function')
+        ? renderMarketPriceAdviceCards(priceAdviceAnchors)
+        : '';
       const highAgeHtml = isExcluded ? '' : renderHighAgePracticalTip(target.age);
       caseSectionHtml = `
         <section class="card p-4 sm:p-5 space-y-3">
@@ -566,6 +578,7 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
                 : renderUnitPriceDiffBanner(priceInsight)}
             </div>
           </div>
+          ${adviceHtml}
           ${compositeHtml}
           ${highAgeHtml}
         </section>
