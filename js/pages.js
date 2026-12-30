@@ -2630,6 +2630,27 @@ function resolveMarketAreaSummaryByScope(scope, area, marketData) {
   }
 }
 
+function extractRoadOnlyForShare(rawAddr) {
+  let s = sanitizeShareText(rawAddr || '').replace(/\s+/g, '');
+  if (!s) return '';
+  // 先去掉前置縣市與行政區（避免與「區域」重複）
+  s = s.replace(/^(?:[台臺](?:北|中|南|東)|新北|桃園|新竹|基隆|嘉義|高雄|苗栗|彰化|南投|雲林|屏東|宜蘭|花蓮|澎湖|金門|連江)[市縣]/, '');
+  s = s.replace(/^[\u4e00-\u9fa5]{1,3}[區鄉鎮市](?=[\u4e00-\u9fa5])/, '');
+  // 優先擷取「XX大道／路／街（＋X段）」，嚴格去掉巷、弄、號、樓、室、之
+  const roadMatch = s.match(/^([\u4e00-\u9fa5A-Za-z0-9]+?(?:大道|路|街)(?:[一二三四五六七八九十0-9]+段)?)/);
+  if (roadMatch && roadMatch[1]) {
+    return roadMatch[1].trim();
+  }
+  // 若無路／街／大道（如鄉鎮地段），仍剝除巷／弄／號／樓／F／地號等精確門牌資訊
+  const stripped = s
+    .replace(/\d+巷.*$/, '')
+    .replace(/\d+弄.*$/, '')
+    .replace(/\d+[-之]?\d*地?號.*$/, '')
+    .replace(/(?:B?\d+|[一二三四五六七八九十]+)(?:樓|F|f).*$/, '')
+    .trim();
+  return stripped;
+}
+
 function getSelectedPropPublicCaseForShare() {
   const opts = getCrmPropertyOptionsForMarket();
   const chosen = opts.all.find((x) => x.ref === marketSandbox.selectedPropRef)
@@ -2639,12 +2660,12 @@ function getSelectedPropPublicCaseForShare() {
   if (!chosen) return null;
   const h = chosen.house || {};
   const dynAge = calcHouseAge(h.builtDate);
-  // 嚴格白名單：僅含公開規格，絕不含底價、聯絡人、電話、LINE 或內部備註
+  // 嚴格白名單：僅含公開規格與路段（不含精確巷弄門牌號、底價、聯絡人、電話、LINE 或內部備註）
   return {
     title: sanitizeShareText(chosen.title || ''),
     city: chosen.city || '',
     district: h.district || '',
-    road: sanitizeShareText(h.addressRaw || ''),
+    road: extractRoadOnlyForShare(h.addressRaw || ''),
     buildingType: h.buildingType || '',
     price: chosen.price,
     size: toNullableNumber(h.pingTotal) > 0 ? Number(h.pingTotal) : null,
@@ -2661,7 +2682,7 @@ function getAnalysisPublicCaseForShare(fallbackArea) {
   return {
     title: `${t.district || fallbackArea || ''} 市場分析條件`.trim(),
     district: t.district || fallbackArea || '',
-    road: sanitizeShareText(t.road || ''),
+    road: extractRoadOnlyForShare(t.road || ''),
     buildingType: t.buildingType || '電梯大樓',
     price: t.price,
     size: t.size,
@@ -2750,6 +2771,7 @@ function buildMarketShareLineText(scope, area, caseMode, marketData) {
     const c = payload.caseData;
     const specBits = [
       c.district,
+      c.road,
       c.buildingType,
       c.price ? `${c.price}萬` : '',
       c.size ? `${c.size}坪` : '',
@@ -2757,7 +2779,7 @@ function buildMarketShareLineText(scope, area, caseMode, marketData) {
       c.age !== null && c.age !== undefined ? `屋齡約${c.age}年` : '',
     ].filter(Boolean);
     lines.push('');
-    lines.push(`🏠 ${c.title || '分析案件'}`);
+    lines.push(`🏠 ${c.title || '分析案件'}${payload.generatedAt ? `（發布時間：${payload.generatedAt}）` : ''}`);
     if (specBits.length) lines.push(`・條件：${specBits.join('｜')}`);
     const fit = calcMarketFitWithGuard(c, 'prop', { marketData });
     if (fit.state === 'ready') {

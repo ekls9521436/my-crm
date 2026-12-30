@@ -495,9 +495,12 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
   let caseSectionHtml = '';
   if (payload.caseMode && payload.caseMode !== 'none' && payload.caseData) {
     const c = payload.caseData;
+    const safeRoad = typeof extractRoadOnlyForShare === 'function'
+      ? extractRoadOnlyForShare(c.road || '')
+      : String(c.road || '').trim();
     const target = {
       district: c.district || payload.area || '',
-      road: c.road || '',
+      road: safeRoad,
       price: toNullableNumber(c.price),
       rooms: toNullableNumber(c.rooms),
       size: toNullableNumber(c.size),
@@ -505,6 +508,10 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
       buildingType: c.buildingType || '',
       isRental: Boolean(c.isRental),
     };
+    const publishedDate = String(payload.generatedAt || '').trim();
+    const publishBadgeHtml = publishedDate
+      ? `<span id="mshare-published-at" class="text-[11px] font-semibold text-[var(--muted-foreground)] tabular-nums shrink-0">發布時間：${esc(publishedDate)}</span>`
+      : '';
 
     const specsHtml = `
       <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs flex flex-wrap gap-x-3 gap-y-1 text-[var(--muted-foreground)]">
@@ -523,7 +530,10 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
     if (payload.caseMode === 'analysis') {
       caseSectionHtml = `
         <section class="card p-4 sm:p-5 space-y-3">
-          <div class="text-sm font-bold text-[var(--foreground)]">🏠 市場分析對照</div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-sm font-bold text-[var(--foreground)]">🏠 市場分析對照</div>
+            ${publishBadgeHtml}
+          </div>
           ${specsHtml}
           ${renderMarketAnalysisReport(target, marketData)}
         </section>
@@ -538,7 +548,10 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
       const highAgeHtml = isExcluded ? '' : renderHighAgePracticalTip(target.age);
       caseSectionHtml = `
         <section class="card p-4 sm:p-5 space-y-3">
-          <div class="text-sm font-bold text-[var(--foreground)]">🏠 物件行情對照</div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-sm font-bold text-[var(--foreground)]">🏠 物件行情對照</div>
+            ${publishBadgeHtml}
+          </div>
           ${specsHtml}
           <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 items-stretch">
             ${renderMarketScoreTile('實戰行情評分', `${fitRes.matchedDistrict || target.district || ''}・規格 60%＋單價 40%＋屋齡修正`, fitRes)}
