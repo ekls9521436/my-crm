@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.7 — 核心資料/工具、雲端同步防覆蓋、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步、跨表健檢與簡報分享設定
+// C.C.LIN.房仲作業系統 v1.1.8 — 核心資料/工具、雲端同步防覆蓋、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步、跨表健檢與簡報分享設定
 
 const STORAGE_KEY = 'zhongshan_crm_v1_frozen';
 const CLOUD_CFG_KEY = 'cclin_crm_cloud_cfg_v1';
@@ -952,6 +952,8 @@ function normalizeListingBottomMeta(d) {
     if (!l.priceBottomConfidence) l.priceBottomConfidence = l.source === '個人' && l.priceBottom > 0 ? '書面確認' : '待查證';
     if (typeof l.internalNote !== 'string') l.internalNote = '';
     if (typeof l.priceLocked !== 'boolean') l.priceLocked = false;
+    if (!Array.isArray(l.valuationSnapshots)) l.valuationSnapshots = [];
+    else if (l.valuationSnapshots.length > 12) l.valuationSnapshots = l.valuationSnapshots.slice(0, 12);
   });
   (d.buyerDemands || []).forEach((dm) => {
     if (typeof dm.isExternalBuyer !== 'boolean') {
@@ -4454,10 +4456,10 @@ function openDataModal() {
 
         <!-- Collapsible Setup Guide + Copyable GAS Code -->
         <details class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 text-xs">
-          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">GAS設定與v1.1.7升級教學</summary>
+          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">GAS設定與v1.1.8相容教學（沿用v1.1.7腳本）</summary>
           <div class="mt-2.5 space-y-2 text-[var(--muted-foreground)] leading-relaxed">
             <div class="p-2.5 rounded-lg tint-warning border border-warning-soft text-[var(--foreground)]">
-              <b>⚠ v1.1.7 升級提醒：</b>啟用「<b>新裝置首次同步防覆蓋</b>＋<b>強制覆蓋前自動留存快照</b>＋<b>伺服器端單調版本號</b>」，請<b>重新複製下方最新版 <code>Code.gs</code></b>，並在 Apps Script 執行「<b>部署 → 管理部署作業 → 建立新版本</b>」（原本網址不變，無需重填）。
+              <b>ℹ v1.1.8 雲端相容說明：</b>若你已部署過 <b>v1.1.7 <code>Code.gs</code></b>，本次 v1.1.8 <b>無需重新部署 GAS</b>！若仍為舊版，請複製下方最新版 <code>Code.gs</code> 並執行「<b>部署 → 管理部署作業 → 建立新版本</b>」（啟用首次同步防覆蓋＋覆蓋前快照）。
             </div>
             <ol class="list-decimal pl-4 space-y-1">
               <li>打開 <a href="https://script.google.com/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] font-semibold underline">script.google.com</a>（登入你的 Google 帳號）→ 進入既有專案（或點「新專案」）。</li>
@@ -4756,7 +4758,7 @@ function openDataModal() {
     ui.selectedHouseId = db.houses[0]?.id || null;
     ui.selectedCommId = db.communities[0]?.id || null;
     ui.selectedContactId = db.contacts[0]?.id || null;
-    closeModal(); persist('已還原 v1.1.7 示範資料庫'); render();
+    closeModal(); persist('已還原 v1.1.8 示範資料庫'); render();
   };
   const lockBtn = document.getElementById('btn-lock-device');
   if (lockBtn) {

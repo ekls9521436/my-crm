@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.7 — 工作情況報表、唯讀簡報模式（含市調分享）與系統啟動入口
+// C.C.LIN.房仲作業系統 v1.1.8 — 工作情況報表、唯讀簡報模式（含市調屋主／買方分享）與系統啟動入口
 
 // =========================================================================
 // 11.6 Date-Range Work Report Engine (工作情況報表)
@@ -404,15 +404,19 @@ async function fetchSharePayload(opts, consume) {
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const marketData = await resp.json();
       let compsData = null;
-      if (payload.includePriceAdvice === true && payload.caseMode !== 'none' && payload.caseData && typeof fetchDistrictCompsFromEngine === 'function') {
-        try {
-          const targetDist = payload.caseData.district || payload.area || '';
-          compsData = await fetchDistrictCompsFromEngine(targetDist, marketData);
-        } catch (_) {
-          compsData = null;
+      let topologyData = null;
+      if (payload.caseMode !== 'none' && payload.caseData) {
+        const targetDist = String(payload.caseData.district || payload.area || '').trim();
+        const tasks = [];
+        if (typeof fetchDistrictCompsFromEngine === 'function' && targetDist) {
+          tasks.push(fetchDistrictCompsFromEngine(targetDist, marketData).then((d) => { compsData = d; }).catch(() => { compsData = null; }));
         }
+        if (targetDist === '中山區' && typeof fetchZhongshanTopologyFromEngine === 'function') {
+          tasks.push(fetchZhongshanTopologyFromEngine().then((t) => { topologyData = t; }).catch(() => { topologyData = null; }));
+        }
+        if (tasks.length) await Promise.all(tasks);
       }
-      return { ok: true, share: { type: 'market', payload, marketData, compsData } };
+      return { ok: true, share: { type: 'market', payload, marketData, compsData, topologyData } };
     } catch (err) {
       return { ok: false, error: `無法載入市場行情數據（${err?.message || '網路異常'}）。` };
     }
@@ -482,6 +486,9 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
   const payload = shareObj?.payload || shareObj?.report || {};
   const marketData = shareObj?.marketData || marketSandbox.data || null;
   const compsData = shareObj?.compsData || null;
+  const topologyData = shareObj?.topologyData || null;
+  const hasCase = Boolean(payload.caseMode && payload.caseMode !== 'none' && payload.caseData);
+  const audience = (hasCase && payload.audience === 'buyer') ? 'buyer' : 'owner';
   const view = resolveMarketAreaSummaryByScope(payload.scope || 'taipei', payload.area || '中山區', marketData);
   const distData = view.summary;
   const avgUnitPrice = (distData && distData.avgUnitPrice) || {};
@@ -508,7 +515,7 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
   ].filter(Boolean);
 
   let caseSectionHtml = '';
-  if (payload.caseMode && payload.caseMode !== 'none' && payload.caseData) {
+  if (hasCase) {
     const c = payload.caseData;
     const safeRoad = typeof extractRoadOnlyForShare === 'function'
       ? extractRoadOnlyForShare(c.road || '')
@@ -519,6 +526,7 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
     const target = {
       title: c.title || '',
       communityName: c.communityName || '',
+      city: c.city || '',
       district: c.district || payload.area || '',
       road: safeRoad,
       price: toNullableNumber(c.price),
@@ -536,14 +544,23 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
       ? `<span id="mshare-published-at" class="text-[11px] font-semibold text-[var(--muted-foreground)] tabular-nums shrink-0">發布時間：${esc(publishedDate)}</span>`
       : '';
 
+    const shareVal = typeof computeMarketComparisonValuation === 'function'
+      ? computeMarketComparisonValuation(target, marketData, { compsData, topologyData, autoFetchComps: false })
+      : null;
+    const topoGeo = shareVal?.targetGeo;
+    const topoInlineHtml = (topoGeo && topoGeo.status === 'ready' && topoGeo.label)
+      ? `<span>微型分區：<b class="text-[var(--primary)]">${esc(topoGeo.label)}${topoGeo.ambiguous ? '（跨里待確認）' : ''}</b></span>`
+      : '';
+
     const specsHtml = `
       <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs flex flex-wrap gap-x-3 gap-y-1 text-[var(--muted-foreground)]">
         <span class="font-bold text-[var(--primary)] w-full sm:w-auto">📌 ${esc(c.title || '分析案件')}</span>
         ${target.district ? `<span>區域：<b class="text-[var(--foreground)]">${esc(`${c.city || ''}${target.district}`)}</b></span>` : ''}
+        ${topoInlineHtml}
         ${target.communityName ? `<span>社區：<b class="text-[var(--foreground)]">${esc(target.communityName)}</b></span>` : ''}
         ${target.road ? `<span>路段：<b class="text-[var(--foreground)]">${esc(target.road)}</b></span>` : ''}
         ${target.buildingType ? `<span>類型：<b class="text-[var(--foreground)]">${esc(target.buildingType)}</b></span>` : ''}
-        ${target.price !== null ? `<span>總價：<b class="text-[var(--foreground)]">${target.price} 萬</b></span>` : ''}
+        ${target.price !== null ? `<span>${audience === 'buyer' ? '開價' : '總價'}：<b class="text-[var(--foreground)]">${target.price} 萬</b></span>` : ''}
         ${target.size !== null ? `<span>坪數：<b class="text-[var(--foreground)]">${target.size} 坪</b></span>` : ''}
         ${target.rooms !== null ? `<span>格局：<b class="text-[var(--foreground)]">${target.rooms} 房</b></span>` : ''}
         ${floorNorm.floor !== null ? `<span>樓層：<b class="text-[var(--foreground)]">${floorNorm.floor}F${floorNorm.floorTotal !== null ? `/${floorNorm.floorTotal}F` : ''}${floorNorm.needsCheck ? '（待核對）' : ''}</b></span>` : ''}
@@ -552,21 +569,22 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
     `;
 
     const showPriceAdvice = payload.includePriceAdvice === true;
-    const shareValuation = (showPriceAdvice && typeof computeMarketComparisonValuation === 'function')
-      ? computeMarketComparisonValuation(target, marketData, { compsData, autoFetchComps: false })
-      : null;
-    const shareValuationHtml = (shareValuation && shareValuation.state === 'ready' && typeof renderMarketValuationPanel === 'function')
-      ? renderMarketValuationPanel(shareValuation, { isInternal: false, showParkingControl: false })
+    const shareValuationHtml = (showPriceAdvice && shareVal && shareVal.state === 'ready' && typeof renderMarketValuationPanel === 'function')
+      ? renderMarketValuationPanel(shareVal, { isInternal: false, showParkingControl: false, audience })
+      : '';
+    const threeIndHtml = (shareVal && shareVal.state === 'ready' && typeof computeThreeMarketIndicators === 'function' && typeof renderThreeMarketIndicatorsRow === 'function')
+      ? renderThreeMarketIndicatorsRow(computeThreeMarketIndicators(target, marketData, shareVal))
       : '';
 
     if (payload.caseMode === 'analysis') {
       caseSectionHtml = `
         <section class="card p-4 sm:p-5 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="text-sm font-bold text-[var(--foreground)]">🏠 市場分析對照</div>
+            <div class="text-sm font-bold text-[var(--foreground)]">${audience === 'buyer' ? '🏠 買方購屋行情分析' : '🏠 市場分析對照'}</div>
             ${publishBadgeHtml}
           </div>
           ${specsHtml}
+          ${threeIndHtml}
           ${shareValuationHtml}
           ${renderMarketAnalysisReport(target, marketData)}
         </section>
@@ -586,7 +604,7 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
       caseSectionHtml = `
         <section class="card p-4 sm:p-5 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="text-sm font-bold text-[var(--foreground)]">🏠 物件行情對照</div>
+            <div class="text-sm font-bold text-[var(--foreground)]">${audience === 'buyer' ? '🏠 物件實價定位與購屋參考' : '🏠 物件行情對照'}</div>
             ${publishBadgeHtml}
           </div>
           ${specsHtml}
@@ -598,6 +616,7 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
                 : renderUnitPriceDiffBanner(priceInsight)}
             </div>
           </div>
+          ${isExcluded ? '' : threeIndHtml}
           ${adviceHtml}
           ${compositeHtml}
           ${specialFlagsHtml}
@@ -608,6 +627,9 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
   }
 
   const sig = [payload.ownerLabel, payload.storeLabel].filter(Boolean).join(' · ');
+  const heroBadgeText = hasCase
+    ? (audience === 'buyer' ? '買方購屋行情參考' : '屋主專用行情報告')
+    : '市場行情簡報';
 
   root.innerHTML = `
     <div class="min-h-screen bg-[var(--background)] pb-12">
@@ -615,7 +637,7 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
         <div class="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-4">
           <div class="space-y-1">
             <div class="flex flex-wrap items-center gap-2">
-              <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/15 border border-white/25">市場行情簡報</span>
+              <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/15 border border-white/25">${heroBadgeText}</span>
               ${refLabel ? `<span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-white/15 tabular-nums">資料引用：${esc(refLabel)}</span>` : ''}
             </div>
             <h1 class="text-xl sm:text-3xl font-extrabold tracking-tight">${esc(view.title || payload.area || '市場行情')}</h1>

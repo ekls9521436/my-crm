@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.7 — 核心分頁（銷售、開發／經營／市調與分享、關係）、各類業務 Modal 與主畫面事件綁定
+// C.C.LIN.房仲作業系統 v1.1.8 — 核心分頁（銷售、開發／經營／市調與分享、關係）、各類業務 Modal 與主畫面事件綁定
 
 // =========================================================================
 // 8. Render: 2. 銷售 (配對 / 庫存房源 Listing；買方需求統一由「4. 關係」維護)
@@ -637,7 +637,11 @@ const DEV_ST_CLS = {
 
 const MARKET_ENGINE_BASE_URL = 'https://ekls9521436.github.io/cclin-market-engine/';
 const MARKET_SUMMARY_URL = `${MARKET_ENGINE_BASE_URL}data/market-summary.json`;
+const MARKET_ZHONGSHAN_TOPOLOGY_URL = `${MARKET_ENGINE_BASE_URL}data/topology/zhongshan-b01.json`;
 const MARKET_BUILDING_TYPES = ['電梯大樓', '華廈', '公寓', '透天厝', '套房', '其他'];
+// V1.1.0 特殊交易分級：失真交易必排除；台北常見「增建／裝潢」於純淨樣本不足時降權補位並明確標註
+const MARKET_HARD_SPECIAL_TAGS = new Set(['親友關係', '法拍', '瑕疵', '急售', '毛胚', '合建', '其他特殊']);
+const MARKET_SOFT_SPECIAL_TAGS = new Set(['增建', '裝潢']);
 
 const MARKET_TAIPEI_DISTRICTS = [
   '中正區', '大同區', '中山區', '松山區', '大安區', '萬華區',
@@ -693,7 +697,8 @@ const marketSandbox = {
   status: 'idle', // 'idle' | 'loading' | 'ready' | 'error'
   error: '',
   data: null,
-  compsCache: {}, // V1.0.5 按行政區按需載入之精簡可比成交檔快取：{ [distKey]: { status, data } }
+  compsCache: {}, // V1.1.0 按行政區按需載入之精簡可比成交檔快取：{ [distKey]: { status, data } }
+  topologyCache: { status: 'idle', data: null }, // V1.1.0 中山區 B01 拓撲底圖快取（Z1–Z4、42 里）
   parkingAdjust: { enabled: false, priceWan: '', ping: '' }, // 唯讀車位拆算試算（不寫回 db）
   valuationExpanded: false, // 參考價格與推薦預設縮列，點開才顯示
   scope: 'taipei', // 'taipei' | 'ntpc' | 'national'（頁籤順序：台北｜新北｜全國）
@@ -1905,7 +1910,10 @@ async function loadMarketSummary(forceReload = false) {
   if (!forceReload && (marketSandbox.status === 'loading' || marketSandbox.status === 'ready')) {
     return;
   }
-  if (forceReload) marketSandbox.compsCache = {};
+  if (forceReload) {
+    marketSandbox.compsCache = {};
+    marketSandbox.topologyCache = { status: 'idle', data: null };
+  }
   marketSandbox.status = 'loading';
   marketSandbox.error = '';
   if (ui.tab === 'dev' && ui.devSub === 'market') render();
@@ -1928,8 +1936,8 @@ async function loadMarketSummary(forceReload = false) {
 }
 
 // =========================================================================
-// 四層市場比較法估價引擎（A 同社區 → B 同生活圈 → C 同屋齡帶 → D 行政區）
-// 相容市調引擎 V1.0.4（D 層）與 V1.0.5（byTypeAgeBand C 層＋data/comps A/B 層）
+// 市場比較法估價引擎 v1.1.8（A 同社區 → B1 同微型區 Z1–Z4 → B2 相鄰微型區 → B3 同路段／同里 → C 同屋齡帶 → D 行政區）
+// 整合市調引擎 V1.1.0：中山 B01 拓撲底圖、spt 特殊交易分級過濾、可比案例純房車位淨化、三指標職責分離
 // =========================================================================
 function resolveCompsDistrictKey(districtName, marketData) {
   if (!marketData || !marketData.compsIndex || !marketData.compsIndex.districts) return '';
@@ -1984,6 +1992,105 @@ async function ensureDistrictCompsLoaded(districtName, marketData, opts = {}) {
   }
 }
 
+async function fetchZhongshanTopologyFromEngine() {
+  const resp = await fetch(`${MARKET_ZHONGSHAN_TOPOLOGY_URL}?t=${Date.now()}`, { cache: 'no-store' });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const json = await resp.json();
+  if (!json || typeof json !== 'object' || !json.district) throw new Error('拓撲底圖格式無效');
+  return json;
+}
+
+async function ensureZhongshanTopologyLoaded(opts = {}) {
+  const cur = marketSandbox.topologyCache;
+  if (!opts.force && cur) {
+    if (cur.status === 'ready') return cur.data;
+    if (cur.status === 'loading') return null;
+  }
+  marketSandbox.topologyCache = { status: 'loading', data: null };
+  try {
+    const json = await fetchZhongshanTopologyFromEngine();
+    marketSandbox.topologyCache = { status: 'ready', data: json };
+    if (!opts.silent && ui.tab === 'dev' && ui.devSub === 'market') {
+      captureMarketListScroll();
+      render();
+    }
+    return json;
+  } catch (_) {
+    marketSandbox.topologyCache = { status: 'error', data: null };
+    return null;
+  }
+}
+
+function formatLiDisplayName(li) {
+  const s = String(li || '').trim();
+  if (!s) return '';
+  return s.endsWith('里') ? s : `${s}里`;
+}
+
+function resolveTargetTopology(target, opts = {}) {
+  const dist = String(target?.district || '').trim();
+  if (dist !== '中山區') return null;
+  const topoEngine = typeof window !== 'undefined' ? window.CCLinTopology : null;
+  if (!topoEngine || typeof topoEngine.locateAddress !== 'function') return null;
+
+  let topoData = opts.topologyData || null;
+  if (!topoData) {
+    const cur = marketSandbox.topologyCache;
+    if (cur?.status === 'ready' && cur.data) {
+      topoData = cur.data;
+    } else if ((!cur || cur.status === 'idle') && opts.autoFetchTopology !== false) {
+      setTimeout(() => { ensureZhongshanTopologyLoaded(); }, 0);
+      return { status: 'loading', district: dist };
+    } else if (cur?.status === 'loading') {
+      return { status: 'loading', district: dist };
+    } else {
+      return null;
+    }
+  }
+
+  const rawInput = String(target.addressRaw || '').trim()
+    || `${target.city || '台北市'}${dist}${target.road || ''}`;
+  if (!rawInput || rawInput === `${target.city || '台北市'}${dist}`) {
+    return { status: 'no_road', district: dist, topologyData: topoData };
+  }
+  try {
+    const geo = topoEngine.locateAddress(rawInput, topoData);
+    if (!geo || !geo.zoneId) {
+      return { status: 'unmatched', district: dist, topologyData: topoData };
+    }
+    const liDisp = formatLiDisplayName(geo.liName);
+    const zoneShort = geo.zoneName ? `${geo.zoneId}・${geo.zoneName}` : geo.zoneId;
+    const label = liDisp ? `${zoneShort}（${liDisp}）` : zoneShort;
+    return {
+      status: 'ready',
+      district: dist,
+      zoneId: geo.zoneId,
+      zoneName: geo.zoneName || '',
+      liName: String(geo.liName || '').trim(),
+      liDisplay: liDisp,
+      ambiguous: Boolean(geo.ambiguous),
+      needsReview: Boolean(geo.needsReview),
+      matchLevel: geo.matchLevel || '',
+      candidates: Array.isArray(geo.candidates) ? geo.candidates : [],
+      label,
+      topologyData: topoData,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function classifyCompSpecialStatus(comp) {
+  if (!comp || comp.sp !== 1) return { level: 'clean', tags: [] };
+  const tags = Array.isArray(comp.spt)
+    ? comp.spt.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+  if (!tags.length) return { level: 'hard', tags: ['特殊交易'] };
+  const hasHard = tags.some((t) => MARKET_HARD_SPECIAL_TAGS.has(t) || !MARKET_SOFT_SPECIAL_TAGS.has(t));
+  if (hasHard) return { level: 'hard', tags };
+  return { level: 'soft', tags };
+}
+
 function getMarketAgeBandKey(age) {
   const a = toNullableNumber(age);
   if (a === null || a < 0 || a > 120) return null;
@@ -2033,8 +2140,29 @@ function calcWeightedQuantiles(rows) {
   };
 }
 
-function computeAdjustedCompRow(comp, target, effSize, baseWeight, matchTag) {
-  const rawU = toNullableNumber(comp.u);
+function computeAdjustedCompRow(comp, target, effSize, baseWeight, matchTag, extraMeta = {}) {
+  let rawU = toNullableNumber(comp.u);
+  let effectiveCompSize = toNullableNumber(comp.s);
+  let parkingPurified = false;
+
+  // V1.1.8：若實價案例內建明確車位價（pkp）與車位坪數（pks），自動換算純房屋單價避免被低車位單價拉偏
+  const cP = toNullableNumber(comp.p);
+  const cS = effectiveCompSize;
+  const pkP = toNullableNumber(comp.pkp);
+  const pkS = toNullableNumber(comp.pks);
+  if (pkP !== null && pkP > 0 && pkS !== null && pkS > 0 && cP !== null && cS !== null) {
+    const pureP = cP - pkP;
+    const pureS = cS - pkS;
+    if (pureP > 0 && pureS >= 3) {
+      const candU = Number((pureP / pureS).toFixed(1));
+      if (candU >= 15 && candU <= 400) {
+        rawU = candU;
+        effectiveCompSize = Number(pureS.toFixed(2));
+        parkingPurified = true;
+      }
+    }
+  }
+
   if (rawU === null || rawU < 15) return null;
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   let delta = 0;
@@ -2052,14 +2180,13 @@ function computeAdjustedCompRow(comp, target, effSize, baseWeight, matchTag) {
   if (tFl !== null && cFl !== null && tFl > 1 && cFl > 1 && ['電梯大樓', '華廈', '套房'].includes(normT)) {
     delta += clamp((tFl - cFl) * 0.003, -0.04, 0.04);
   }
-  const cSize = toNullableNumber(comp.s);
-  if (effSize !== null && effSize > 0 && cSize !== null && cSize > 0) {
-    delta += clamp(((cSize - effSize) / Math.max(effSize, 10)) * 0.04, -0.04, 0.04);
+  if (effSize !== null && effSize > 0 && effectiveCompSize !== null && effectiveCompSize > 0) {
+    delta += clamp(((effectiveCompSize - effSize) / Math.max(effSize, 10)) * 0.04, -0.04, 0.04);
   }
   const adjFactor = 1 + clamp(delta, -0.12, 0.12);
   const adjUnit = Number((rawU * adjFactor).toFixed(1));
 
-  // 時間新舊權重（近 3 個月 1.2x、3–6 個月 1.0x、更舊 0.85x）
+  // 時間新舊權重（近 3 個月 1.25x、3–6 個月 1.0x、更舊 0.85x）
   let recencyW = 1.0;
   if (comp.d) {
     const dtStr = String(comp.d).length === 7 ? `${comp.d}-15` : String(comp.d);
@@ -2072,13 +2199,18 @@ function computeAdjustedCompRow(comp, target, effSize, baseWeight, matchTag) {
     }
   }
 
+  const softSpecialTags = Array.isArray(extraMeta.softSpecialTags) ? extraMeta.softSpecialTags : [];
+  const softMultiplier = softSpecialTags.length ? 0.72 : 1.0;
+
   return {
     comp,
     matchTag,
     rawUnit: rawU,
     adjUnit,
     adjPct: Math.round((adjFactor - 1) * 100),
-    weight: baseWeight * recencyW,
+    weight: baseWeight * recencyW * softMultiplier,
+    parkingPurified,
+    softSpecialTags,
   };
 }
 
@@ -2105,6 +2237,10 @@ function computeMarketComparisonValuation(target, marketData, opts = {}) {
   const ageVal = toNullableNumber(target.age);
   const ageBand = getMarketAgeBandKey(ageVal);
   const specialFlags = detectPropertySpecialFlags(target);
+  const targetGeo = resolveTargetTopology(target, {
+    topologyData: opts.topologyData,
+    autoFetchTopology: opts.autoFetchComps !== false,
+  });
 
   // 車位拆算（僅於啟用且數值合理時套用，不改動原物件資料）
   const pAdj = opts.parkingAdjust || null;
@@ -2120,7 +2256,7 @@ function computeMarketComparisonValuation(target, marketData, opts = {}) {
   const effPrice = rawPrice !== null && rawPrice > 0 ? (validParkSplit ? Number((rawPrice - parkPrice).toFixed(1)) : rawPrice) : null;
   const effUnitPrice = (effPrice !== null && effSize !== null && effSize > 0) ? Number((effPrice / effSize).toFixed(1)) : null;
 
-  // 檢查 V1.0.5 按區可比成交檔狀態（若在 compsIndex 內且尚未載入，背景按需抓取）
+  // 檢查 V1.1.0 按區可比成交檔狀態（若在 compsIndex 內且尚未載入，背景按需抓取）
   let compsData = opts.compsData || null;
   let compsStatus = compsData ? 'ready' : 'unavailable';
   if (!compsData) {
@@ -2143,8 +2279,13 @@ function computeMarketComparisonValuation(target, marketData, opts = {}) {
   let usedAgeDiscount = 1.00;
   let topComps = [];
   let tradeWindow = formatMarketRefWindowLabel(marketData, dObj);
+  let excludedHardSpecialCount = 0;
+  let softIncludedCount = 0;
+  let parkingPurifiedCount = 0;
+  let sameCommCount = 0;
+  let sameZoneCount = 0;
 
-  // --- Tier A & Tier B: 逐筆可比成交（需 V1.0.5 data/comps/<區>.json）---
+  // --- Tier A & Topology B1/B2/B3: 逐筆可比成交（V1.1.0 data/comps/<區>.json + spt 分級 + 中山拓撲）---
   if (compsData && Array.isArray(compsData.items) && compsData.items.length) {
     if (compsData.oldestTradeDate || compsData.latestTradeDate) {
       tradeWindow = formatMarketRefWindowLabel(marketData, compsData);
@@ -2153,69 +2294,149 @@ function computeMarketComparisonValuation(target, marketData, opts = {}) {
     const targetRoad = typeof extractRoadOnlyForShare === 'function'
       ? extractRoadOnlyForShare(target.road || target.addressRaw || '')
       : String(target.road || '').trim();
+    const targetZone = targetGeo?.status === 'ready' ? targetGeo.zoneId : '';
+    const targetLi = targetGeo?.status === 'ready' ? targetGeo.liName : '';
+    const topoEngine = typeof window !== 'undefined' ? window.CCLinTopology : null;
+    const topoDataObj = targetGeo?.topologyData || null;
     const compatibleTypes = new Set([typeKey]);
     if (typeKey === '套房') { compatibleTypes.add('電梯大樓'); compatibleTypes.add('華廈'); }
 
-    const tierARows = [];
-    const tierBRows = [];
+    const tierAClean = [];
+    const tierASoft = [];
+    const tierB1Clean = []; // 同微型分區 Z1–Z4
+    const tierB1Soft = [];
+    const tierB2Clean = []; // 相鄰微型分區
+    const tierB2Soft = [];
+    const tierB3Clean = []; // 同路段／同里／同區相似
+    const tierB3Soft = [];
 
     compsData.items.forEach((c) => {
-      if (!c || c.sp === 1) return; // 排除特殊交易（親友／法拍／急售／增建等）
+      if (!c) return;
+      const spInfo = classifyCompSpecialStatus(c);
+      if (spInfo.level === 'hard') {
+        excludedHardSpecialCount += 1;
+        return;
+      }
+      const isSoft = spInfo.level === 'soft';
+      const extraMeta = isSoft ? { softSpecialTags: spInfo.tags } : {};
       const cU = toNullableNumber(c.u);
       if (cU === null || cU < 15) return;
       const cType = normalizeMarketTypeKey(c.t) || '其他';
       const cComm = normalizeCommForCompMatch(c.cm || '');
       const cSize = toNullableNumber(c.s);
       const cAge = toNullableNumber(c.a);
+      const cZone = String(c.z || '').trim();
+      const cLi = String(c.li || '').trim();
 
       // A 層：同社區成交
       if (targetComm && cComm && cComm === targetComm) {
-        const row = computeAdjustedCompRow(c, target, effSize, 3.0, '同社區');
-        if (row) tierARows.push(row);
+        const row = computeAdjustedCompRow(c, target, effSize, 3.2, '同社區', extraMeta);
+        if (row) (isSoft ? tierASoft : tierAClean).push(row);
         return;
       }
 
-      // B 層：同生活圈／同路段相似產品
       if (!compatibleTypes.has(cType)) return;
       const sameRoad = Boolean(targetRoad && c.rd && (c.rd === targetRoad || c.rd.includes(targetRoad) || targetRoad.includes(c.rd)));
+      const sameZone = Boolean(targetZone && cZone && cZone === targetZone);
+      const adjZone = Boolean(
+        !sameZone && targetZone && cZone && topoEngine && typeof topoEngine.areZonesAdjacent === 'function'
+        && topoEngine.areZonesAdjacent(targetZone, cZone, topoDataObj)
+      );
+      const sameLi = Boolean(targetLi && cLi && cLi === targetLi);
+      const looseGeo = sameRoad || sameZone || sameLi;
       const sizeRatioOk = (effSize === null || cSize === null || cSize <= 0)
         ? true
-        : (Math.abs(cSize - effSize) / effSize <= (sameRoad ? 0.45 : 0.30));
+        : (Math.abs(cSize - effSize) / effSize <= (looseGeo ? 0.45 : 0.30));
       const ageDiffOk = (ageVal === null || cAge === null)
         ? true
-        : (Math.abs(cAge - ageVal) <= (sameRoad ? 15 : 10));
+        : (Math.abs(cAge - ageVal) <= (looseGeo ? 15 : 10));
 
-      if (sameRoad && sizeRatioOk && ageDiffOk) {
-        const closeness = (effSize && cSize) ? (1 - Math.min(0.45, Math.abs(cSize - effSize) / effSize)) : 0.8;
-        const row = computeAdjustedCompRow(c, target, effSize, 1.8 + closeness * 0.6, '同路段');
-        if (row) tierBRows.push(row);
-      } else if (cType === typeKey && sizeRatioOk && ageDiffOk && (effSize !== null || ageVal !== null)) {
-        const sClose = (effSize && cSize) ? (1 - Math.min(0.30, Math.abs(cSize - effSize) / effSize)) : 0.7;
-        const aClose = (ageVal !== null && cAge !== null) ? (1 - Math.min(10, Math.abs(cAge - ageVal)) / 12) : 0.7;
-        const row = computeAdjustedCompRow(c, target, effSize, 1.0 + (sClose + aClose) * 0.35, '同區相似');
-        if (row) tierBRows.push(row);
+      if (!sizeRatioOk || !ageDiffOk) return;
+      const sClose = (effSize && cSize) ? (1 - Math.min(0.45, Math.abs(cSize - effSize) / effSize)) : 0.75;
+      const aClose = (ageVal !== null && cAge !== null) ? (1 - Math.min(15, Math.abs(cAge - ageVal)) / 18) : 0.75;
+
+      // B1 層：同微型分區（Z1–Z4）
+      if (sameZone) {
+        const w = 2.1 + (sameRoad ? 0.55 : 0) + (sameLi ? 0.25 : 0) + (sClose + aClose) * 0.25;
+        const tag = sameRoad ? `同區${targetZone}・同路` : `同微型區 ${targetZone}`;
+        const row = computeAdjustedCompRow(c, target, effSize, w, tag, extraMeta);
+        if (row) (isSoft ? tierB1Soft : tierB1Clean).push(row);
+        return;
+      }
+
+      // B2 層：相鄰微型分區
+      if (adjZone) {
+        const w = 1.45 + (sameRoad ? 0.35 : 0) + (sClose + aClose) * 0.2;
+        const row = computeAdjustedCompRow(c, target, effSize, w, `鄰近 ${cZone}`, extraMeta);
+        if (row) (isSoft ? tierB2Soft : tierB2Clean).push(row);
+        return;
+      }
+
+      // B3 層：同路段／同里／同區相似產品
+      if (sameRoad) {
+        const row = computeAdjustedCompRow(c, target, effSize, 1.9 + sClose * 0.5, '同路段', extraMeta);
+        if (row) (isSoft ? tierB3Soft : tierB3Clean).push(row);
+      } else if (sameLi) {
+        const row = computeAdjustedCompRow(c, target, effSize, 1.7 + sClose * 0.4, `同里・${formatLiDisplayName(cLi)}`, extraMeta);
+        if (row) (isSoft ? tierB3Soft : tierB3Clean).push(row);
+      } else if (cType === typeKey && (effSize !== null || ageVal !== null)) {
+        const row = computeAdjustedCompRow(c, target, effSize, 1.0 + (sClose + aClose) * 0.35, '同區相似', extraMeta);
+        if (row) (isSoft ? tierB3Soft : tierB3Clean).push(row);
       }
     });
 
-    tierARows.sort((a, b) => b.weight - a.weight);
-    tierBRows.sort((a, b) => b.weight - a.weight);
+    const mergeWithSoftBackfill = (cleanArr, softArr, maxTake = 8) => {
+      const cSorted = [...cleanArr].sort((a, b) => b.weight - a.weight);
+      const sSorted = [...softArr].sort((a, b) => b.weight - a.weight);
+      if (cSorted.length >= 5) return cSorted.slice(0, maxTake);
+      const need = Math.min(maxTake, 6) - cSorted.length;
+      if (need > 0 && sSorted.length > 0) {
+        return [...cSorted, ...sSorted.slice(0, need)].sort((a, b) => b.weight - a.weight).slice(0, maxTake);
+      }
+      return cSorted.slice(0, maxTake);
+    };
+
+    const poolA = mergeWithSoftBackfill(tierAClean, tierASoft, 8);
+    const poolB1 = mergeWithSoftBackfill(tierB1Clean, tierB1Soft, 8);
+    const poolB2 = mergeWithSoftBackfill(tierB2Clean, tierB2Soft, 8);
+    const poolB3 = mergeWithSoftBackfill(tierB3Clean, tierB3Soft, 8);
+    const poolBAll = mergeWithSoftBackfill(
+      [...tierB1Clean, ...tierB2Clean, ...tierB3Clean],
+      [...tierB1Soft, ...tierB2Soft, ...tierB3Soft],
+      8
+    );
 
     let chosenRows = [];
-    if (tierARows.length >= 3) {
-      chosenRows = tierARows.slice(0, 8);
+    if (poolA.length >= 3) {
+      chosenRows = poolA.slice(0, 8);
       tier = 'A';
       tierLabel = 'A 層・同社區成交';
       basisSummary = `同社區近案 ${chosenRows.length} 筆（條件修正後中位數）`;
-    } else if (tierARows.length >= 1 && (tierARows.length + tierBRows.length) >= 3) {
-      chosenRows = [...tierARows, ...tierBRows.slice(0, 8 - tierARows.length)];
+    } else if (poolA.length >= 1 && (poolA.length + poolBAll.length) >= 3) {
+      chosenRows = [...poolA, ...poolBAll.slice(0, 8 - poolA.length)];
       tier = 'AB';
-      tierLabel = 'A+B 層・同社區＋同生活圈';
-      basisSummary = `含同社區 ${tierARows.length} 筆＋同生活圈 ${chosenRows.length - tierARows.length} 筆`;
-    } else if (tierBRows.length >= 3) {
-      chosenRows = tierBRows.slice(0, 8);
+      tierLabel = targetZone ? `A+B 層・同社區＋${targetZone}` : 'A+B 層・同社區＋同生活圈';
+      basisSummary = `含同社區 ${poolA.length} 筆＋鄰近可比 ${chosenRows.length - poolA.length} 筆`;
+    } else if (poolB1.length >= 3) {
+      chosenRows = poolB1.slice(0, 8);
+      tier = 'B1';
+      tierLabel = `B1 層・同微型區（${targetZone}）`;
+      basisSummary = `${targetGeo.zoneName ? `${targetZone} ${targetGeo.zoneName}` : targetZone} 同類相近產品 ${chosenRows.length} 筆`;
+    } else if (poolB1.length >= 1 && (poolB1.length + poolB2.length) >= 3) {
+      chosenRows = [...poolB1, ...poolB2.slice(0, 8 - poolB1.length)];
+      tier = 'B1B2';
+      tierLabel = `B 層・${targetZone}＋相鄰微型區`;
+      basisSummary = `同微型區 ${poolB1.length} 筆＋相鄰微型區 ${chosenRows.length - poolB1.length} 筆`;
+    } else if (poolB2.length >= 3) {
+      chosenRows = poolB2.slice(0, 8);
+      tier = 'B2';
+      tierLabel = 'B2 層・相鄰微型區';
+      basisSummary = `相鄰微型區同類相似產品 ${chosenRows.length} 筆`;
+    } else if (poolBAll.length >= 3) {
+      chosenRows = poolBAll.slice(0, 8);
       tier = 'B';
       tierLabel = 'B 層・同生活圈相似產品';
-      const roadCnt = chosenRows.filter((r) => r.matchTag === '同路段').length;
+      const roadCnt = chosenRows.filter((r) => String(r.matchTag).includes('同路')).length;
       basisSummary = roadCnt > 0
         ? `同路段 ${roadCnt} 筆＋同區相似 ${chosenRows.length - roadCnt} 筆`
         : `同區同類相近坪數／屋齡 ${chosenRows.length} 筆`;
@@ -2229,11 +2450,15 @@ function computeMarketComparisonValuation(target, marketData, opts = {}) {
         p75 = q.p75;
         sampleCount = chosenRows.length;
         topComps = chosenRows.slice(0, 5);
+        softIncludedCount = chosenRows.filter((r) => r.softSpecialTags && r.softSpecialTags.length > 0).length;
+        parkingPurifiedCount = chosenRows.filter((r) => r.parkingPurified).length;
+        sameCommCount = chosenRows.filter((r) => r.matchTag === '同社區').length;
+        sameZoneCount = targetZone ? chosenRows.filter((r) => r.comp?.z === targetZone).length : 0;
       }
     }
   }
 
-  // --- Tier C: 同區 × 同建物類型 × 同屋齡帶（V1.0.5 byTypeAgeBand）---
+  // --- Tier C: 同區 × 同建物類型 × 同屋齡帶（byTypeAgeBand）---
   if (centerUnit === null && ageBand && dObj.byTypeAgeBand && dObj.byTypeAgeBand[typeKey]) {
     const bandObj = dObj.byTypeAgeBand[typeKey][ageBand];
     const bCnt = Number(bandObj?.sampleCount) || 0;
@@ -2253,13 +2478,13 @@ function computeMarketComparisonValuation(target, marketData, opts = {}) {
     }
   }
 
-  // --- Tier D: 行政區同建物類型行情（V1.0.4/V1.0.5 完整向下相容；優先中位數＋屋齡折減）---
+  // --- Tier D: 行政區同建物類型行情（優先中位數＋屋齡折減）---
   if (centerUnit === null) {
     const rawMed = dObj.medianUnitPrice ? toNullableNumber(dObj.medianUnitPrice[typeKey]) : null;
     const rawAvg = dObj.avgUnitPrice ? toNullableNumber(dObj.avgUnitPrice[typeKey]) : null;
     const baseRaw = (rawMed !== null && rawMed > 0) ? rawMed : ((rawAvg !== null && rawAvg > 0) ? rawAvg : null);
     if (baseRaw === null) {
-      return { state: 'no_type_data', distLabel, typeKey, compsStatus };
+      return { state: 'no_type_data', distLabel, typeKey, compsStatus, targetGeo };
     }
     usedAgeDiscount = getAgeDiscountFactor(ageVal);
     centerUnit = Number((baseRaw * usedAgeDiscount).toFixed(1));
@@ -2281,28 +2506,39 @@ function computeMarketComparisonValuation(target, marketData, opts = {}) {
       : `${distLabel} ${typeKey}${statWord} ${baseRaw.toFixed(1)} 萬/坪`;
   }
 
-  // 資料可信度分級（高 / 中高 / 中 / 低）
-  const LEVELS = ['低', '中', '中高', '高'];
-  let confIdx = 1; // 預設「中」
-  if (tier === 'A') confIdx = sampleCount >= 4 ? 3 : 2;
-  else if (tier === 'AB') confIdx = sampleCount >= 4 ? 2 : 1;
-  else if (tier === 'B') confIdx = sampleCount >= 5 ? 2 : 1;
-  else if (tier === 'C') confIdx = sampleCount >= 10 ? 2 : 1;
-  else confIdx = sampleCount >= 15 ? 1 : 0;
+  // 資料可信度分數（0–100）與分級（高 / 中高 / 中 / 低）
+  let confScore = 52;
+  if (tier === 'A') confScore = Math.min(96, 82 + Math.min(sampleCount, 7) * 2);
+  else if (tier === 'AB') confScore = Math.min(90, 74 + Math.min(sampleCount, 8) * 2);
+  else if (tier === 'B1') confScore = Math.min(88, 72 + Math.min(sampleCount, 8) * 2);
+  else if (tier === 'B1B2') confScore = Math.min(82, 65 + Math.min(sampleCount, 8) * 2);
+  else if (tier === 'B2' || tier === 'B') confScore = Math.min(78, 60 + Math.min(sampleCount, 8) * 2);
+  else if (tier === 'C') confScore = Math.min(72, 52 + Math.min(sampleCount, 15));
+  else confScore = sampleCount >= 15 ? 45 : 32;
 
   const confReasons = [];
   if (tier === 'D') confReasons.push('目前為行政區大盤背景參考，尚未命中同社區／同屋齡帶案例');
-  if (specialFlags.isFirstFloor) { confIdx = Math.max(0, confIdx - 1); confReasons.push('一樓產品具特殊性'); }
-  if (specialFlags.isLandDriven) { confIdx = Math.max(0, confIdx - 1); confReasons.push('土地／都更價值占比高'); }
-  if (specialFlags.hasParkingBundle && !validParkSplit) { confIdx = Math.max(0, confIdx - 1); confReasons.push('小坪數含車位未拆算'); }
+  if (targetGeo?.ambiguous) { confScore -= 4; confReasons.push('跨里路段門牌，補完整門牌可進一步精準分區'); }
+  if (softIncludedCount > 0) { confScore -= Math.min(8, softIncludedCount * 2); confReasons.push(`含 ${softIncludedCount} 筆增建／裝潢降權補位`); }
+  if (specialFlags.isFirstFloor) { confScore -= 12; confReasons.push('一樓產品具特殊性'); }
+  if (specialFlags.isLandDriven) { confScore -= 14; confReasons.push('土地／都更價值占比高'); }
+  if (specialFlags.hasParkingBundle && !validParkSplit) { confScore -= 10; confReasons.push('小坪數含車位未拆算'); }
   const spreadRatio = centerUnit > 0 ? (p75 - p25) / centerUnit : 0;
-  if (spreadRatio > 0.35) { confIdx = Math.max(0, confIdx - 1); confReasons.push('區域單價離散度偏高'); }
-  const confidence = LEVELS[confIdx];
+  if (spreadRatio > 0.35) { confScore -= 10; confReasons.push('區域單價離散度偏高'); }
+
+  const confidenceScore = Math.max(15, Math.min(98, Math.round(confScore)));
+  const confidence = confidenceScore >= 80 ? '高' : confidenceScore >= 65 ? '中高' : confidenceScore >= 45 ? '中' : '低';
   const confidenceReason = confReasons.length
     ? confReasons.join('、')
-    : (tier === 'A' || tier === 'AB' ? '命中同社區近案且價格集中' : tier === 'B' ? '命中同生活圈相似成交' : '同區同屋齡帶樣本充足');
+    : (tier === 'A' || tier === 'AB'
+      ? '命中同社區近案且價格集中'
+      : tier === 'B1' || tier === 'B1B2'
+        ? '命中中山微型生活圈相似成交'
+        : tier === 'B' || tier === 'B2'
+          ? '命中同生活圈相似成交'
+          : '同區同屋齡帶樣本充足');
 
-  // 三段式價格策略（有權狀坪數時換算總價；若有車位拆算，將預估車位價加回總價！）
+  // 三段式價格策略（以中位數為核心，不採 P75×1.05 避免高離散區開價過高；車位拆算後加回總價）
   const addPark = validParkSplit ? parkPrice : 0;
   let totals = null;
   if (effSize !== null && effSize > 0) {
@@ -2360,9 +2596,16 @@ function computeMarketComparisonValuation(target, marketData, opts = {}) {
     p75,
     usedAgeDiscount,
     confidence,
+    confidenceScore,
     confidenceReason,
     tradeWindow,
     compsStatus,
+    targetGeo,
+    excludedHardSpecialCount,
+    softIncludedCount,
+    parkingPurifiedCount,
+    sameCommCount,
+    sameZoneCount,
     topComps,
     specialFlags,
     parkingSplit: {
@@ -2375,6 +2618,209 @@ function computeMarketComparisonValuation(target, marketData, opts = {}) {
     },
     totals,
   };
+}
+
+// =========================================================================
+// V1.1.0 三指標職責分離（市場熱度 % ｜ 價格競爭力 % ｜ 可比可信度 %）
+// =========================================================================
+function computeThreeMarketIndicators(target, marketData, valRes) {
+  if (!target || !marketData) return null;
+  const eng = typeof window !== 'undefined' ? window.CCLinMarketEngine : null;
+  let demandScore = null;
+  try {
+    if (eng && typeof eng.calcMarketDemandScore === 'function') {
+      const s = eng.calcMarketDemandScore(target, marketData);
+      if (Number.isFinite(Number(s))) demandScore = Math.round(Number(s));
+    }
+  } catch (_) {}
+  if (demandScore === null) {
+    const localFit = computeMarketFitDetailLocal(target, marketData);
+    if (localFit && Number.isFinite(localFit.specScore)) demandScore = Math.round(localFit.specScore);
+  }
+
+  let priceCompScore = null;
+  const effUnit = valRes?.parkingSplit?.active && valRes.parkingSplit.effUnitPrice > 0
+    ? valRes.parkingSplit.effUnitPrice
+    : (toNullableNumber(target.price) > 0 && toNullableNumber(target.size) > 0
+      ? Number((Number(target.price) / Number(target.size)).toFixed(1))
+      : null);
+  if (effUnit !== null && valRes && valRes.state === 'ready' && valRes.centerUnit > 0) {
+    try {
+      if (eng && typeof eng.calcPriceCompetitivenessScore === 'function') {
+        const s = eng.calcPriceCompetitivenessScore(
+          { ...target, unitPriceWan: effUnit },
+          { medianUnitPrice: valRes.centerUnit, p25UnitPrice: valRes.p25, p75UnitPrice: valRes.p75 }
+        );
+        if (Number.isFinite(Number(s))) priceCompScore = Math.round(Number(s));
+      }
+    } catch (_) {}
+    if (priceCompScore === null) {
+      const diffPct = ((effUnit - valRes.centerUnit) / valRes.centerUnit) * 100;
+      priceCompScore = Math.round(scoreUnitPriceAdvantage(diffPct));
+    }
+  }
+
+  let confidenceScore = null;
+  if (valRes && valRes.state === 'ready') {
+    try {
+      if (eng && typeof eng.calcComparableConfidenceScore === 'function') {
+        const s = eng.calcComparableConfidenceScore({
+          confidenceScore: valRes.confidenceScore,
+          sampleCount: valRes.sampleCount,
+        });
+        if (Number.isFinite(Number(s))) confidenceScore = Math.round(Number(s));
+      }
+    } catch (_) {}
+    if (confidenceScore === null && Number.isFinite(valRes.confidenceScore)) {
+      confidenceScore = Math.round(valRes.confidenceScore);
+    }
+  }
+
+  return {
+    demandScore,
+    priceCompScore,
+    confidenceScore,
+    confidenceLabel: valRes?.confidence || '',
+  };
+}
+
+function renderThreeMarketIndicatorsRow(indicators) {
+  if (!indicators) return '';
+  const fmt = (v) => (typeof v === 'number' && Number.isFinite(v) ? `${v}%` : '—');
+  const tone = (v) => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return 'text-[var(--muted-foreground)]';
+    if (v >= 80) return 'text-[var(--primary)]';
+    if (v >= 60) return 'text-[var(--foreground)]';
+    return 'text-amber-700';
+  };
+  return `
+    <div class="grid grid-cols-3 gap-1.5 sm:gap-2">
+      <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-center space-y-0.5">
+        <div class="text-[11px] font-semibold text-[var(--muted-foreground)]">🔥 市場熱度</div>
+        <div class="text-base sm:text-lg font-extrabold tabular-nums ${tone(indicators.demandScore)}">${fmt(indicators.demandScore)}</div>
+        <div class="text-[10px] text-[var(--muted-foreground)]">產品主流需求</div>
+      </div>
+      <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-center space-y-0.5">
+        <div class="text-[11px] font-semibold text-[var(--muted-foreground)]">💰 價格競爭力</div>
+        <div class="text-base sm:text-lg font-extrabold tabular-nums ${tone(indicators.priceCompScore)}">${fmt(indicators.priceCompScore)}</div>
+        <div class="text-[10px] text-[var(--muted-foreground)]">開價 vs. 可比行情</div>
+      </div>
+      <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-center space-y-0.5">
+        <div class="text-[11px] font-semibold text-[var(--muted-foreground)]">🎯 可比可信度</div>
+        <div class="text-base sm:text-lg font-extrabold tabular-nums ${tone(indicators.confidenceScore)}">${fmt(indicators.confidenceScore)}</div>
+        <div class="text-[10px] text-[var(--muted-foreground)]">${indicators.confidenceLabel ? `等級：${esc(indicators.confidenceLabel)}` : '案例樣本紮實度'}</div>
+      </div>
+    </div>
+  `;
+}
+
+// =========================================================================
+// 輕量市調估價快照（掛載於 listings[id].valuationSnapshots[]，上限 12 筆、不動 12 表與 Code.gs）
+// =========================================================================
+function buildValuationSnapshotRecord(listingObj, valRes, marketData, trigger = 'manual') {
+  if (!listingObj || !valRes || valRes.state !== 'ready') return null;
+  const h = getHouse(listingObj.houseId);
+  const t = valRes.totals;
+  const nowStr = new Date().toLocaleString('sv-SE', { hour12: false }).slice(0, 16);
+  const topBrief = (valRes.topComps || []).slice(0, 3).map((r) => {
+    const c = r.comp || {};
+    const loc = [c.cm, c.rd].filter(Boolean).join('・') || valRes.distLabel;
+    return `${String(c.d || '').slice(0, 7)} ${loc} ${r.rawUnit.toFixed(1)}萬/坪`;
+  });
+  return {
+    id: genId('VS'),
+    createdAt: nowStr,
+    trigger, // 'manual' | 'price_change' | 'closed'
+    engineVersion: String(marketData?.version || '1.1.0'),
+    dataUpdatedAt: String(marketData?.updatedAt || ''),
+    tier: valRes.tier,
+    tierLabel: valRes.tierLabel,
+    zoneLabel: valRes.targetGeo?.status === 'ready' ? valRes.targetGeo.label : '',
+    sampleCount: valRes.sampleCount || 0,
+    confidence: valRes.confidence,
+    confidenceScore: valRes.confidenceScore || 0,
+    centerUnit: valRes.centerUnit,
+    p25: valRes.p25,
+    p75: valRes.p75,
+    fairLow: t ? t.fairLow : null,
+    fairCenter: t ? t.fairCenter : null,
+    fairHigh: t ? t.fairHigh : null,
+    fastLow: t ? t.fast.totalLow : null,
+    fastHigh: t ? t.fast.totalHigh : null,
+    askLow: t ? t.ask.totalLow : null,
+    askHigh: t ? t.ask.totalHigh : null,
+    askAtSnapshot: toNullableNumber(listingObj.priceAsk),
+    closedAtSnapshot: trigger === 'closed' ? toNullableNumber(listingObj.closedPrice) : null,
+    sizeAtSnapshot: toNullableNumber(h?.pingTotal),
+    topComps: topBrief,
+  };
+}
+
+function saveListingValuationSnapshot(listingId, valRes, trigger = 'manual', opts = {}) {
+  const l = getListing(listingId);
+  if (!l || !valRes || valRes.state !== 'ready') return null;
+  if (!Array.isArray(l.valuationSnapshots)) l.valuationSnapshots = [];
+  const snap = buildValuationSnapshotRecord(l, valRes, marketSandbox.data, trigger);
+  if (!snap) return null;
+  const dayPrefix = snap.createdAt.slice(0, 10);
+  if (trigger !== 'manual') {
+    const dup = l.valuationSnapshots.some((s) =>
+      String(s.createdAt || '').startsWith(dayPrefix)
+      && s.trigger === trigger
+      && s.askAtSnapshot === snap.askAtSnapshot
+      && s.centerUnit === snap.centerUnit
+    );
+    if (dup) return null;
+  }
+  l.valuationSnapshots.unshift(snap);
+  if (l.valuationSnapshots.length > 12) l.valuationSnapshots = l.valuationSnapshots.slice(0, 12);
+  l.updatedAt = nowIso();
+  if (!opts.skipPersist) {
+    persist('已儲存市調估價快照');
+  }
+  return snap;
+}
+
+function deleteListingValuationSnapshot(listingId, snapId) {
+  const l = getListing(listingId);
+  if (!l || !Array.isArray(l.valuationSnapshots)) return;
+  const before = l.valuationSnapshots.length;
+  l.valuationSnapshots = l.valuationSnapshots.filter((s) => s.id !== snapId);
+  if (l.valuationSnapshots.length !== before) {
+    l.updatedAt = nowIso();
+    persist('已刪除估價快照');
+  }
+}
+
+function tryAutoSaveListingValuationSnapshot(listingObj, trigger) {
+  if (!listingObj || !marketSandbox.data) return null;
+  const h = getHouse(listingObj.houseId);
+  if (!h) return null;
+  const commName = h.communityId ? (getComm(h.communityId)?.title || '') : '';
+  const floorNorm = typeof normalizeFloorPair === 'function'
+    ? normalizeFloorPair(h.floor, h.floorTotal, `${getHouseDisplayTitle(h)} ${h.addressRaw || ''} ${h.note || ''}`)
+    : { floor: toNullableNumber(h.floor), floorTotal: toNullableNumber(h.floorTotal) };
+  const target = {
+    title: getHouseDisplayTitle(h),
+    communityName: commName,
+    city: h.city || '',
+    district: h.district || '',
+    addressRaw: h.addressRaw || '',
+    road: extractRoadOnlyForShare(h.addressRaw || ''),
+    note: h.note || '',
+    buildingType: h.buildingType || '',
+    parkingType: h.parkingType || '',
+    price: toNullableNumber(listingObj.priceAsk),
+    size: toNullableNumber(h.pingTotal),
+    rooms: toNullableNumber(h.rooms),
+    floor: floorNorm.floor,
+    floorTotal: floorNorm.floorTotal,
+    age: calcHouseAge(h.builtDate),
+    isRental: listingObj.syncSheet === '租賃' || /月租|租金/.test(String(listingObj.viewingRule || '')),
+  };
+  const valRes = computeMarketComparisonValuation(target, marketSandbox.data, { autoFetchComps: false });
+  if (!valRes || valRes.state !== 'ready') return null;
+  return saveListingValuationSnapshot(listingObj.id, valRes, trigger, { skipPersist: true });
 }
 
 // CRM 內部在售競品比對（僅供仲介內部研判競爭力，不對外輸出）
@@ -2446,6 +2892,7 @@ function findCrmActiveCompetitors(target, excludeRef = '') {
 function renderMarketValuationPanel(val, opts = {}) {
   if (!val || val.state !== 'ready') return '';
   const isInternal = Boolean(opts.isInternal);
+  const audience = (!isInternal && opts.audience === 'buyer') ? 'buyer' : 'owner';
   const confTone = val.confidence === '高'
     ? 'tint-success text-[var(--primary)]'
     : val.confidence === '中高'
@@ -2456,7 +2903,7 @@ function renderMarketValuationPanel(val, opts = {}) {
 
   const tierTone = (val.tier === 'A' || val.tier === 'AB')
     ? 'bg-[var(--primary)] text-white'
-    : val.tier === 'B'
+    : ['B1', 'B1B2', 'B2', 'B'].includes(val.tier)
       ? 'tint-success text-[var(--primary)] border border-primary-soft'
       : val.tier === 'C'
         ? 'tint-primary text-[var(--primary)]'
@@ -2467,6 +2914,10 @@ function renderMarketValuationPanel(val, opts = {}) {
   const showParkingBox = isInternal && opts.showParkingControl !== false;
   const pCfg = marketSandbox.parkingAdjust || { enabled: false, priceWan: '', ping: '' };
   const suggestParking = val.specialFlags?.hasParkingBundle && !pCfg.enabled;
+  const geo = val.targetGeo;
+  const zoneBadgeHtml = (geo && geo.status === 'ready' && geo.label)
+    ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 whitespace-nowrap">📍 ${esc(geo.label)}${geo.ambiguous ? '・跨里待確認' : ''}</span>`
+    : '';
 
   const parkingControlHtml = showParkingBox ? `
     <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2 text-xs">
@@ -2497,11 +2948,26 @@ function renderMarketValuationPanel(val, opts = {}) {
     </div>
   ` : '';
 
+  const qualityBits = [];
+  if (val.tradeWindow) qualityBits.push(`資料期間：${val.tradeWindow}`);
+  if (val.sampleCount > 0) qualityBits.push(`採用樣本：${val.sampleCount.toLocaleString()} 筆`);
+  if (val.sameCommCount > 0) qualityBits.push(`同社區 ${val.sameCommCount} 筆`);
+  if (val.sameZoneCount > 0) qualityBits.push(`同微型區 ${val.sameZoneCount} 筆`);
+  if (val.excludedHardSpecialCount > 0) qualityBits.push(`排除失真交易 ${val.excludedHardSpecialCount} 筆`);
+  if (val.softIncludedCount > 0) qualityBits.push(`補位增建／裝潢 ${val.softIncludedCount} 筆（降權）`);
+  if (val.parkingPurifiedCount > 0) qualityBits.push(`純房拆車位 ${val.parkingPurifiedCount} 筆`);
+  const qualityBarHtml = qualityBits.length ? `
+    <div class="px-2.5 py-2 rounded-xl bg-[var(--background)] border border-[var(--card-border)] text-[11px] text-[var(--muted-foreground)] flex flex-wrap gap-x-2.5 gap-y-0.5 tabular-nums leading-relaxed">
+      <span class="font-bold text-[var(--foreground)]">🛡 資料品質</span>
+      ${qualityBits.map((b) => `<span>${esc(b)}</span>`).join('<span class="opacity-40">·</span>')}
+    </div>
+  ` : '';
+
   const compsTableHtml = val.topComps && val.topComps.length ? `
     <div class="space-y-1.5 pt-1">
-      <div class="flex items-center justify-between text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-1 text-xs">
         <span class="font-bold text-[var(--foreground)]">📋 可比成交案例（前 ${val.topComps.length} 筆）</span>
-        <span class="text-[11px] text-[var(--muted-foreground)]">已排除特殊交易並做條件微調</span>
+        <span class="text-[11px] text-[var(--muted-foreground)]">已排除親友／瑕疵等失真交易並做條件微調</span>
       </div>
       <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] divide-y divide-[var(--card-border)] text-[11px]">
         ${val.topComps.map((r) => {
@@ -2511,14 +2977,18 @@ function renderMarketValuationPanel(val, opts = {}) {
             c.s ? `${c.s}坪` : '',
             c.a !== null && c.a !== undefined ? `${c.a}年` : '',
             c.fl ? `${c.fl}F${c.ft ? `/${c.ft}F` : ''}` : '',
-            c.pk ? '含車位' : '',
+            c.z ? `${c.z}${c.li ? `・${formatLiDisplayName(c.li)}` : ''}` : '',
+            c.pk ? (r.parkingPurified ? '含車位（已拆）' : '含車位') : '',
           ].filter(Boolean).join('｜');
           const adjStr = r.adjPct === 0 ? '' : `（調 ${r.adjPct > 0 ? '+' : ''}${r.adjPct}% → ${r.adjUnit}）`;
+          const softBadges = (r.softSpecialTags || []).map((tg) => `<span class="px-1 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 shrink-0">${esc(tg)}</span>`).join('');
+          const pkBadge = r.parkingPurified ? `<span class="px-1 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 shrink-0">純房</span>` : '';
           return `
             <div class="px-3 py-2 flex items-center justify-between gap-2">
               <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-1.5 min-w-0">
+                <div class="flex items-center gap-1 min-w-0 flex-wrap">
                   <span class="px-1.5 py-0.5 rounded text-[10px] font-bold tint-primary shrink-0">${esc(r.matchTag)}</span>
+                  ${softBadges}${pkBadge}
                   <span class="font-semibold text-[var(--foreground)] truncate">${esc(loc)}</span>
                   <span class="text-[var(--muted-foreground)] shrink-0 tabular-nums">${esc(String(c.d || '').slice(0, 7))}</span>
                 </div>
@@ -2539,12 +3009,96 @@ function renderMarketValuationPanel(val, opts = {}) {
     </div>
   ` : '');
 
+  const listingId = isInternal ? String(opts.listingId || '') : '';
+  const listingObj = listingId ? getListing(listingId) : null;
+  const snapshots = listingObj && Array.isArray(listingObj.valuationSnapshots) ? listingObj.valuationSnapshots : [];
+  const trigMap = { manual: '手動', price_change: '調價', closed: '成交' };
+  const snapshotBoxHtml = (isInternal && listingObj) ? `
+    <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5">
+          <span class="font-bold text-[var(--foreground)]">📌 估價歷史快照</span>
+          <span class="text-[11px] text-[var(--muted-foreground)] tabular-nums">（已存 ${snapshots.length} / 12 筆）</span>
+        </div>
+        <button type="button" data-act="market-save-val-snapshot" data-lid="${esc(listingObj.id)}" class="px-2.5 py-1 rounded-lg text-[11px] font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] whitespace-nowrap">＋ 存成估價快照</button>
+      </div>
+      ${snapshots.length ? `
+        <div class="rounded-lg border border-[var(--card-border)] bg-[var(--card)] divide-y divide-[var(--card-border)] text-[11px]">
+          ${snapshots.slice(0, 5).map((s) => {
+            const centerTxt = s.fairCenter ? `估價中心 ${Number(s.fairCenter).toLocaleString()}萬` : `基準 ${Number(s.centerUnit || 0).toFixed(1)}萬/坪`;
+            const askTxt = s.askAtSnapshot ? `當時開價 ${Number(s.askAtSnapshot).toLocaleString()}萬` : '';
+            const closedTxt = s.closedAtSnapshot ? `成交 ${Number(s.closedAtSnapshot).toLocaleString()}萬` : '';
+            const diffPct = (s.fairCenter > 0 && s.askAtSnapshot > 0)
+              ? Number((((s.askAtSnapshot - s.fairCenter) / s.fairCenter) * 100).toFixed(1))
+              : null;
+            const diffTxt = diffPct !== null ? `（開價 ${diffPct >= 0 ? '+' : ''}${diffPct}%）` : '';
+            return `
+              <div class="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5 flex-wrap tabular-nums">
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-bold tint-muted">${esc(trigMap[s.trigger] || '快照')}</span>
+                    <span class="text-[var(--muted-foreground)]">${esc(s.createdAt || '')}</span>
+                    <span class="font-bold text-[var(--primary)]">${esc(centerTxt)}</span>
+                    ${askTxt ? `<span class="text-[var(--foreground)]">${esc(askTxt)}${esc(diffTxt)}</span>` : ''}
+                    ${closedTxt ? `<span class="font-bold text-emerald-700">${esc(closedTxt)}</span>` : ''}
+                  </div>
+                  <div class="text-[10px] text-[var(--muted-foreground)] truncate mt-0.5">
+                    ${esc([s.tierLabel, s.zoneLabel, s.sampleCount ? `樣本 ${s.sampleCount} 筆` : '', s.dataUpdatedAt ? `行情 ${s.dataUpdatedAt}` : ''].filter(Boolean).join('｜'))}
+                  </div>
+                </div>
+                <button type="button" data-act="market-del-val-snapshot" data-lid="${esc(listingObj.id)}" data-sid="${esc(s.id)}" class="px-1.5 py-0.5 rounded text-[var(--muted-foreground)] hover:text-[var(--error)] shrink-0" title="刪除此快照">✕</button>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : `<div class="text-[11px] text-[var(--muted-foreground)]">尚未留存快照。點擊右側按鈕可記下當下實價基準，方便日後追蹤調價與成交落差。</div>`}
+    </div>
+  ` : '';
+
   const bottomPriceNoteHtml = (isInternal && toNullableNumber(opts.bottomPrice) > 0) ? `
     <div class="p-2.5 rounded-xl bg-[var(--background)] border border-dashed border-[var(--border)] text-[11px] text-[var(--muted-foreground)] flex items-center justify-between gap-2">
       <span>🔒 屋主底價（內部談判條件，不計入市場價值）：</span>
       <b class="text-[var(--foreground)] tabular-nums">${Number(opts.bottomPrice).toLocaleString()} 萬</b>
     </div>
   ` : '';
+
+  const strategyCardsHtml = t ? (audience === 'buyer' ? `
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      <div class="p-2.5 rounded-xl border border-primary-soft tint-success space-y-0.5">
+        <div class="text-xs font-bold text-[var(--primary)]">① 積極出價參考</div>
+        <div class="text-[10px] text-[var(--muted-foreground)]">實價基準 -5% ～ 0%・較具價格優勢</div>
+        <div class="text-base font-extrabold text-[var(--foreground)] tabular-nums">${t.fast.totalLow.toLocaleString()} ～ ${t.fast.totalHigh.toLocaleString()} <span class="text-xs font-normal">萬</span></div>
+        <div class="text-[10px] text-[var(--muted-foreground)] tabular-nums">換算 ${t.fast.unitLow.toFixed(1)} ～ ${t.fast.unitHigh.toFixed(1)} 萬/坪</div>
+      </div>
+      <div class="p-2.5 rounded-xl border border-[var(--border)] bg-[var(--background)] space-y-0.5">
+        <div class="text-xs font-bold text-[var(--foreground)]">② 市場合理成交區間</div>
+        <div class="text-[10px] text-[var(--muted-foreground)]">同類實價中位數核心區間</div>
+        <div class="text-base font-extrabold text-[var(--primary)] tabular-nums">${t.fair.totalLow.toLocaleString()} ～ ${t.fair.totalHigh.toLocaleString()} <span class="text-xs font-normal">萬</span></div>
+        <div class="text-[10px] text-[var(--muted-foreground)] tabular-nums">換算 ${t.fair.unitLow.toFixed(1)} ～ ${t.fair.unitHigh.toFixed(1)} 萬/坪</div>
+      </div>
+    </div>
+  ` : `
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+      <div class="p-2.5 rounded-xl border border-primary-soft tint-success space-y-0.5">
+        <div class="text-xs font-bold text-[var(--primary)]">① 快速成交價</div>
+        <div class="text-[10px] text-[var(--muted-foreground)]">基準 -5% ～ 0%・縮短銷售期</div>
+        <div class="text-base font-extrabold text-[var(--foreground)] tabular-nums">${t.fast.totalLow.toLocaleString()} ～ ${t.fast.totalHigh.toLocaleString()} <span class="text-xs font-normal">萬</span></div>
+        <div class="text-[10px] text-[var(--muted-foreground)] tabular-nums">純屋 ${t.fast.unitLow.toFixed(1)} ～ ${t.fast.unitHigh.toFixed(1)} 萬/坪</div>
+      </div>
+      <div class="p-2.5 rounded-xl border border-[var(--border)] bg-[var(--background)] space-y-0.5">
+        <div class="text-xs font-bold text-[var(--foreground)]">② 合理成交價</div>
+        <div class="text-[10px] text-[var(--muted-foreground)]">實價中位數核心區間</div>
+        <div class="text-base font-extrabold text-[var(--primary)] tabular-nums">${t.fair.totalLow.toLocaleString()} ～ ${t.fair.totalHigh.toLocaleString()} <span class="text-xs font-normal">萬</span></div>
+        <div class="text-[10px] text-[var(--muted-foreground)] tabular-nums">純屋 ${t.fair.unitLow.toFixed(1)} ～ ${t.fair.unitHigh.toFixed(1)} 萬/坪</div>
+      </div>
+      <div class="p-2.5 rounded-xl border border-amber-300/70 bg-amber-50/70 space-y-0.5">
+        <div class="text-xs font-bold text-amber-800">③ 建議銷售開價</div>
+        <div class="text-[10px] text-amber-700/90">基準 +8% ～ +15%・抗性線 &gt; ${t.resist.total.toLocaleString()} 萬</div>
+        <div class="text-base font-extrabold text-[var(--foreground)] tabular-nums">${t.ask.totalLow.toLocaleString()} ～ ${t.ask.totalHigh.toLocaleString()} <span class="text-xs font-normal">萬</span></div>
+        <div class="text-[10px] text-[var(--muted-foreground)] tabular-nums">純屋 ${t.ask.unitLow.toFixed(1)} ～ ${t.ask.unitHigh.toFixed(1)} 萬/坪</div>
+      </div>
+    </div>
+  `) : '';
 
   const isCollapsible = isInternal;
   const isOpen = !isCollapsible || Boolean(marketSandbox.valuationExpanded);
@@ -2576,35 +3130,14 @@ function renderMarketValuationPanel(val, opts = {}) {
 
       <div class="text-[11px] text-[var(--muted-foreground)] flex flex-wrap items-center gap-x-3 gap-y-0.5 leading-relaxed">
         <span>依據：${esc(val.basisSummary)}</span>
-        ${val.sampleCount > 0 ? `<span class="tabular-nums">樣本：${val.sampleCount.toLocaleString()} 筆</span>` : ''}
         <span>可信度說明：${esc(val.confidenceReason)}</span>
       </div>
 
-      ${t ? `
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <div class="p-2.5 rounded-xl border border-primary-soft tint-success space-y-0.5">
-            <div class="text-xs font-bold text-[var(--primary)]">① 快速成交價</div>
-            <div class="text-[10px] text-[var(--muted-foreground)]">基準 -5% ～ 0%・縮短銷售期</div>
-            <div class="text-base font-extrabold text-[var(--foreground)] tabular-nums">${t.fast.totalLow.toLocaleString()} ～ ${t.fast.totalHigh.toLocaleString()} <span class="text-xs font-normal">萬</span></div>
-            <div class="text-[10px] text-[var(--muted-foreground)] tabular-nums">純屋 ${t.fast.unitLow.toFixed(1)} ～ ${t.fast.unitHigh.toFixed(1)} 萬/坪</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-[var(--border)] bg-[var(--background)] space-y-0.5">
-            <div class="text-xs font-bold text-[var(--foreground)]">② 合理成交價</div>
-            <div class="text-[10px] text-[var(--muted-foreground)]">實價中位數核心區間</div>
-            <div class="text-base font-extrabold text-[var(--primary)] tabular-nums">${t.fair.totalLow.toLocaleString()} ～ ${t.fair.totalHigh.toLocaleString()} <span class="text-xs font-normal">萬</span></div>
-            <div class="text-[10px] text-[var(--muted-foreground)] tabular-nums">純屋 ${t.fair.unitLow.toFixed(1)} ～ ${t.fair.unitHigh.toFixed(1)} 萬/坪</div>
-          </div>
-          <div class="p-2.5 rounded-xl border border-amber-300/70 bg-amber-50/70 space-y-0.5">
-            <div class="text-xs font-bold text-amber-800">③ 建議銷售開價</div>
-            <div class="text-[10px] text-amber-700/90">基準 +8% ～ +15%・抗性線 &gt; ${t.resist.total.toLocaleString()} 萬</div>
-            <div class="text-base font-extrabold text-[var(--foreground)] tabular-nums">${t.ask.totalLow.toLocaleString()} ～ ${t.ask.totalHigh.toLocaleString()} <span class="text-xs font-normal">萬</span></div>
-            <div class="text-[10px] text-[var(--muted-foreground)] tabular-nums">純屋 ${t.ask.unitLow.toFixed(1)} ～ ${t.ask.unitHigh.toFixed(1)} 萬/坪</div>
-          </div>
-        </div>
-      ` : ''}
-
+      ${qualityBarHtml}
+      ${strategyCardsHtml}
       ${parkingControlHtml}
       ${compsTableHtml}
+      ${snapshotBoxHtml}
       ${bottomPriceNoteHtml}
       ${isInternal && opts.competitorsHtml ? opts.competitorsHtml : ''}
     </div>
@@ -2618,7 +3151,8 @@ function renderMarketValuationPanel(val, opts = {}) {
           <div class="flex items-center gap-1.5 flex-wrap min-w-0">
             <span class="text-xs font-extrabold text-[var(--primary)]">⚖ 參考價格與推薦</span>
             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${tierTone}">${esc(val.tierLabel)}</span>
-            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${confTone}">可信度：${esc(val.confidence)}</span>
+            ${zoneBadgeHtml}
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${confTone}">可信度：${esc(val.confidence)}${val.confidenceScore ? ` (${val.confidenceScore}%)` : ''}</span>
             ${compCount > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold tint-muted text-[var(--foreground)]">推薦 ${compCount} 筆</span>` : ''}
           </div>
           <div class="flex items-center gap-2 shrink-0 text-[11px] font-semibold">
@@ -2635,10 +3169,11 @@ function renderMarketValuationPanel(val, opts = {}) {
     <div class="p-3.5 rounded-2xl border border-primary-soft bg-[var(--card)] space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-1.5">
         <div class="flex items-center gap-1.5 flex-wrap">
-          <span class="text-xs font-extrabold text-[var(--primary)]">⚖ 參考定價建議（市場比較法）</span>
+          <span class="text-xs font-extrabold text-[var(--primary)]">${audience === 'buyer' ? '⚖ 實價行情定位與出價參考' : '⚖ 參考定價建議（市場比較法）'}</span>
           <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${tierTone}">${esc(val.tierLabel)}</span>
+          ${zoneBadgeHtml}
         </div>
-        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${confTone}">可信度：${esc(val.confidence)}</span>
+        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${confTone}">可信度：${esc(val.confidence)}${val.confidenceScore ? ` (${val.confidenceScore}%)` : ''}</span>
       </div>
       ${bodyHtml}
     </div>
@@ -3101,8 +3636,16 @@ function renderMarketCalculatorBody(engineReady) {
         : (priceInsight ? Number(priceInsight.unitPrice.toFixed(1)) : null);
       const competitorsHtml = isExcluded ? '' : renderCrmCompetitorsCard(compRes, effUnitForComp);
       const compCount = compRes?.totalMatches || 0;
+      const threeInd = (!isExcluded && valRes && valRes.state === 'ready')
+        ? computeThreeMarketIndicators(fullTarget, marketSandbox.data, valRes)
+        : null;
+      const threeIndHtml = threeInd ? renderThreeMarketIndicatorsRow(threeInd) : '';
+      const topoGeo = valRes?.targetGeo;
+      const topoInlineHtml = (topoGeo && topoGeo.status === 'ready' && topoGeo.label)
+        ? `<span>微型分區：<b class="text-[var(--primary)]">${esc(topoGeo.label)}${topoGeo.ambiguous ? '（跨里待確認）' : ''}</b></span>`
+        : '';
       const valuationHtml = (valRes && valRes.state === 'ready')
-        ? renderMarketValuationPanel(valRes, { isInternal: true, bottomPrice, competitorsHtml, compCount })
+        ? renderMarketValuationPanel(valRes, { isInternal: true, listingId: listingObj?.id || '', bottomPrice, competitorsHtml, compCount })
         : (competitorsHtml ? `
           <div class="p-3.5 rounded-2xl border border-primary-soft bg-[var(--card)] ${marketSandbox.valuationExpanded ? 'space-y-3' : ''}">
             <button type="button" data-act="toggle-market-valuation" class="w-full text-left flex flex-wrap items-center justify-between gap-1.5 cursor-pointer select-none">
@@ -3130,6 +3673,7 @@ function renderMarketCalculatorBody(engineReady) {
             </button>
             <span>來源：<b class="text-[var(--foreground)]">${esc(chosen.sourceLabel)}</b></span>
             <span>區域：<b class="text-[var(--foreground)]">${esc(`${chosen.city}${chosen.district}` || '未填')}</b></span>
+            ${topoInlineHtml}
             ${commName ? `<span>社區：<b class="text-[var(--foreground)]">${esc(commName)}</b></span>` : ''}
             <span>類型：<b class="text-[var(--foreground)]">${esc(h.buildingType || '未填')}</b></span>
             <span>總價：<b class="text-[var(--foreground)]">${target.price !== null ? `${target.price} 萬` : '未填'}</b></span>
@@ -3146,6 +3690,7 @@ function renderMarketCalculatorBody(engineReady) {
                 : renderUnitPriceDiffBanner(priceInsight)}
             </div>
           </div>
+          ${threeIndHtml}
           ${valuationHtml}
           ${compositeHtml}
           ${specialFlagsHtml}
@@ -3413,6 +3958,13 @@ function renderMarketPanel() {
           ${renderMarketExtMetrics(distData)}
 
           ${barCards.length ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${barCards.join('')}</div>` : ''}
+          ${data?.quality ? `
+            <div class="pt-1 text-[10px] text-[var(--muted-foreground)] flex flex-wrap items-center gap-x-2.5 gap-y-0.5 tabular-nums">
+              <span>🛡 引擎清洗：已排除異常單價 ${Number(data.quality.rejectedAnomalyCount || 0).toLocaleString()} 筆</span>
+              ${Number(data.quality.topologyTaggedCount) > 0 ? `<span>· 中山 B01 拓撲定位 ${Number(data.quality.topologyTaggedCount).toLocaleString()} 筆</span>` : ''}
+              ${data.version ? `<span>· 引擎 v${esc(data.version)}</span>` : ''}
+            </div>
+          ` : ''}
         ` : `
           <div class="p-5 text-center space-y-2.5 bg-[var(--background)] rounded-xl border border-[var(--border)]">
             <div class="text-xs font-bold text-[var(--foreground)]">尚無「${esc(view.title)}」實價登錄統計資料</div>
@@ -3681,6 +4233,10 @@ function renderMarketSandboxAnalysisWithAdvice(target, marketData) {
     parkingAdjust: marketSandbox.parkingAdjust,
     autoFetchComps: true,
   });
+  const threeInd = (valRes && valRes.state === 'ready')
+    ? computeThreeMarketIndicators(target, marketData, valRes)
+    : null;
+  const threeIndHtml = threeInd ? renderThreeMarketIndicatorsRow(threeInd) : '';
   const compRes = findCrmActiveCompetitors(target, '');
   const uForComp = valRes?.parkingSplit?.active
     ? valRes.parkingSplit.effUnitPrice
@@ -3701,10 +4257,10 @@ function renderMarketSandboxAnalysisWithAdvice(target, marketData) {
         ${marketSandbox.valuationExpanded ? `<div class="pt-3 border-t border-[var(--card-border)]">${competitorsHtml}</div>` : ''}
       </div>
     ` : '');
-  return `${valuationHtml}${reportHtml}`;
+  return `${threeIndHtml}${valuationHtml}${reportHtml}`;
 }
 
-function buildMarketSharePayload(scope, area, caseMode, includePriceAdvice = false) {
+function buildMarketSharePayload(scope, area, caseMode, includePriceAdvice = false, audience = 'owner') {
   const safeScope = scope === 'ntpc' || scope === 'national' ? scope : 'taipei';
   const safeMode = ['none', 'prop', 'analysis'].includes(caseMode) ? caseMode : 'none';
   let caseData = null;
@@ -3714,12 +4270,14 @@ function buildMarketSharePayload(scope, area, caseMode, includePriceAdvice = fal
     caseData = getAnalysisPublicCaseForShare(area);
   }
   const finalMode = caseData ? safeMode : 'none';
+  const safeAudience = (finalMode !== 'none' && audience === 'buyer') ? 'buyer' : 'owner';
   return {
     type: 'market',
     v: 1,
     scope: safeScope,
     area: String(area || '').trim(),
     caseMode: finalMode,
+    audience: safeAudience,
     caseData,
     includePriceAdvice: finalMode !== 'none' && Boolean(includePriceAdvice),
     ownerLabel: db.meta?.owner || 'C.C.LIN',
@@ -3734,12 +4292,17 @@ function buildMarketShareUrl(payload) {
   return `${base}#share=market&d=${encoded}`;
 }
 
-function buildMarketShareLineText(scope, area, caseMode, marketData, includePriceAdvice = false) {
+function buildMarketShareLineText(scope, area, caseMode, marketData, includePriceAdvice = false, audience = 'owner') {
   const view = resolveMarketAreaSummaryByScope(scope, area, marketData);
   const distData = view.summary;
   const refLabel = formatMarketRefWindowLabel(marketData, distData);
+  const payload = buildMarketSharePayload(scope, area, caseMode, includePriceAdvice, audience);
+  const isBuyer = payload.caseMode !== 'none' && payload.audience === 'buyer';
   const lines = [];
-  lines.push(`📊 【${view.title || area}・市場行情速覽】`);
+  const headTag = payload.caseMode !== 'none'
+    ? (isBuyer ? '買方購屋行情參考' : '屋主專用行情速覽')
+    : '市場行情速覽';
+  lines.push(`📊 【${view.title || area}・${headTag}】`);
   const metaBits = [];
   if (refLabel) metaBits.push(`資料引用：${refLabel}`);
   if (distData?.sampleCount) metaBits.push(`樣本 ${Number(distData.sampleCount).toLocaleString()} 筆`);
@@ -3781,11 +4344,14 @@ function buildMarketShareLineText(scope, area, caseMode, marketData, includePric
     }
   }
 
-  const payload = buildMarketSharePayload(scope, area, caseMode, includePriceAdvice);
   if (payload.caseMode !== 'none' && payload.caseData) {
     const c = payload.caseData;
+    const targetObj = { ...c, district: c.district || area };
+    const val = computeMarketComparisonValuation(targetObj, marketData, { autoFetchComps: false });
+    const zoneLabel = val?.targetGeo?.status === 'ready' ? val.targetGeo.label : '';
     const specBits = [
       c.district,
+      zoneLabel ? `微型區 ${zoneLabel}` : '',
       c.road,
       c.buildingType,
       c.price ? `${c.price}萬` : '',
@@ -3799,7 +4365,17 @@ function buildMarketShareLineText(scope, area, caseMode, marketData, includePric
     if (specBits.length) lines.push(`・條件：${specBits.join('｜')}`);
     const fit = calcMarketFitWithGuard(c, 'prop', { marketData });
     if (fit.state === 'ready') {
-      lines.push(`・實戰行情評分：${fit.score}%${fit.breakdownText ? `（${fit.breakdownText}）` : ''}`);
+      const ind = (val && val.state === 'ready') ? computeThreeMarketIndicators(targetObj, marketData, val) : null;
+      if (ind) {
+        const indParts = [
+          typeof ind.demandScore === 'number' ? `市場熱度 ${ind.demandScore}%` : '',
+          typeof ind.priceCompScore === 'number' ? `價格競爭力 ${ind.priceCompScore}%` : '',
+          typeof ind.confidenceScore === 'number' ? `可比可信度 ${ind.confidenceScore}%` : '',
+        ].filter(Boolean);
+        if (indParts.length) lines.push(`・行情三指標：${indParts.join('｜')}`);
+      } else {
+        lines.push(`・實戰行情評分：${fit.score}%${fit.breakdownText ? `（${fit.breakdownText}）` : ''}`);
+      }
     } else if (fit.state === 'excluded') {
       lines.push(`・評分說明：${fit.excludeReason}（不套用住宅評分）`);
     }
@@ -3810,15 +4386,15 @@ function buildMarketShareLineText(scope, area, caseMode, marketData, includePric
       const sign = insight.diffPct >= 0 ? '+' : '';
       lines.push(`・換算單價：${insight.unitPrice.toFixed(1)} 萬/坪（vs. 同類均價 ${insight.refAvg.toFixed(1)} 萬/坪，${sign}${insight.diffPct.toFixed(1)}%）`);
     }
-    if (payload.includePriceAdvice && fit.state !== 'excluded') {
-      const val = computeMarketComparisonValuation(
-        { ...c, district: c.district || area },
-        marketData,
-        { autoFetchComps: false }
-      );
-      if (val && val.state === 'ready' && val.totals) {
-        const t = val.totals;
-        lines.push(`・市場比較法評估（${val.tierLabel}｜可信度：${val.confidence}）：`);
+    if (payload.includePriceAdvice && fit.state !== 'excluded' && val && val.state === 'ready' && val.totals) {
+      const t = val.totals;
+      if (isBuyer) {
+        lines.push(`・實價行情定位（${val.tierLabel}｜可信度：${val.confidence} ${val.confidenceScore}%）：`);
+        lines.push(`  合理成交區間：${t.fairLow.toLocaleString()}～${t.fairHigh.toLocaleString()} 萬（基準中位 ${val.centerUnit.toFixed(1)} 萬/坪）`);
+        lines.push(`  ├ ① 積極出價參考（-5%～0%）：${t.fast.totalLow.toLocaleString()}～${t.fast.totalHigh.toLocaleString()} 萬（${t.fast.unitLow.toFixed(1)}～${t.fast.unitHigh.toFixed(1)} 萬/坪）`);
+        lines.push(`  └ ② 市場合理區間（核心）：${t.fair.totalLow.toLocaleString()}～${t.fair.totalHigh.toLocaleString()} 萬（${t.fair.unitLow.toFixed(1)}～${t.fair.unitHigh.toFixed(1)} 萬/坪）`);
+      } else {
+        lines.push(`・市場比較法評估（${val.tierLabel}｜可信度：${val.confidence} ${val.confidenceScore}%）：`);
         lines.push(`  合理市場價值：${t.fairLow.toLocaleString()}～${t.fairHigh.toLocaleString()} 萬（估價中心 ${t.fairCenter.toLocaleString()} 萬｜基準中位 ${val.centerUnit.toFixed(1)} 萬/坪）`);
         lines.push(`  ├ ① 快速成交價（-5%～0%）：${t.fast.totalLow.toLocaleString()}～${t.fast.totalHigh.toLocaleString()} 萬（${t.fast.unitLow.toFixed(1)}～${t.fast.unitHigh.toFixed(1)} 萬/坪）`);
         lines.push(`  ├ ② 合理成交價（核心區間）：${t.fair.totalLow.toLocaleString()}～${t.fair.totalHigh.toLocaleString()} 萬（${t.fair.unitLow.toFixed(1)}～${t.fair.unitHigh.toFixed(1)} 萬/坪）`);
@@ -3828,7 +4404,7 @@ function buildMarketShareLineText(scope, area, caseMode, marketData, includePric
     if (fit.state !== 'excluded') {
       const flags = detectPropertySpecialFlags(c);
       if (flags.hasAny) {
-        flags.tips.forEach((tip) => lines.push(`・實務提醒：${tip}`));
+        flags.tips.forEach((tip) => lines.push(`・${isBuyer ? '購屋留意' : '實務提醒'}：${tip}`));
       }
     }
     const ageTip = buildHighAgeNoticeText(c.age);
@@ -3854,6 +4430,7 @@ function openMarketShareModal() {
   const propCase = getSelectedPropPublicCaseForShare();
   let selCaseMode = 'none'; // 'none' | 'prop' | 'analysis'
   let includePriceAdvice = false;
+  let selAudience = 'owner'; // 'owner' | 'buyer'
 
   function renderShareModal() {
     const view = resolveMarketAreaSummaryByScope(selScope, selArea, data);
@@ -3868,10 +4445,14 @@ function openMarketShareModal() {
     ].filter(Boolean).join('・');
 
     const priceAdviceToggleHtml = `
-      <div class="mt-2 pt-2 border-t border-black/5 flex justify-end">
-        <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--primary)] cursor-pointer select-none" onclick="event.stopPropagation()">
+      <div class="mt-2 pt-2 border-t border-black/5 flex flex-wrap items-center justify-between gap-2" onclick="event.stopPropagation()">
+        <div class="inline-flex bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5 text-[11px]">
+          <button type="button" data-mshare-aud="owner" class="px-2 py-0.5 rounded-md font-bold whitespace-nowrap ${selAudience === 'owner' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">屋主版</button>
+          <button type="button" data-mshare-aud="buyer" class="px-2 py-0.5 rounded-md font-bold whitespace-nowrap ${selAudience === 'buyer' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">買方版</button>
+        </div>
+        <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--primary)] cursor-pointer select-none">
           <input type="checkbox" id="chk-mshare-price-advice" ${includePriceAdvice ? 'checked' : ''} class="!w-3.5 !h-3.5 accent-[var(--primary)]" />
-          <span>帶入價格建議</span>
+          <span>${selAudience === 'buyer' ? '帶入出價區間參考' : '帶入價格建議'}</span>
         </label>
       </div>
     `;
@@ -3962,7 +4543,17 @@ function openMarketShareModal() {
     document.querySelectorAll('input[name="mshare-case"]').forEach((r) => {
       r.onchange = () => {
         selCaseMode = r.value;
-        if (selCaseMode === 'none') includePriceAdvice = false;
+        if (selCaseMode === 'none') {
+          includePriceAdvice = false;
+          selAudience = 'owner';
+        }
+        renderShareModal();
+      };
+    });
+    document.querySelectorAll('[data-mshare-aud]').forEach((b) => {
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        selAudience = b.dataset.mshareAud === 'buyer' ? 'buyer' : 'owner';
         renderShareModal();
       };
     });
@@ -3973,21 +4564,23 @@ function openMarketShareModal() {
       };
     }
     document.getElementById('btn-mshare-copy-url').onclick = () => {
-      const payload = buildMarketSharePayload(selScope, selArea, selCaseMode, includePriceAdvice);
+      const payload = buildMarketSharePayload(selScope, selArea, selCaseMode, includePriceAdvice, selAudience);
       const url = buildMarketShareUrl(payload);
+      const audTxt = selCaseMode !== 'none' ? (selAudience === 'buyer' ? '（買方版）' : '（屋主版）') : '';
       if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(url).then(() => showToast('已複製市調分享連結')).catch(() => showToast('已產生市調分享連結'));
+        navigator.clipboard.writeText(url).then(() => showToast(`已複製市調分享連結${audTxt}`)).catch(() => showToast(`已產生市調分享連結${audTxt}`));
       } else {
-        showToast('已產生市調分享連結');
+        showToast(`已產生市調分享連結${audTxt}`);
       }
       closeModal();
     };
     document.getElementById('btn-mshare-copy-line').onclick = () => {
-      const text = buildMarketShareLineText(selScope, selArea, selCaseMode, data, includePriceAdvice);
+      const text = buildMarketShareLineText(selScope, selArea, selCaseMode, data, includePriceAdvice, selAudience);
+      const audTxt = selCaseMode !== 'none' ? (selAudience === 'buyer' ? '（買方版）' : '（屋主版）') : '';
       if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(text).then(() => showToast('已複製 LINE 文字摘要')).catch(() => showToast('已產生 LINE 文字摘要'));
+        navigator.clipboard.writeText(text).then(() => showToast(`已複製 LINE 文字摘要${audTxt}`)).catch(() => showToast(`已產生 LINE 文字摘要${audTxt}`));
       } else {
-        showToast('已產生 LINE 文字摘要');
+        showToast(`已產生 LINE 文字摘要${audTxt}`);
       }
       closeModal();
     };
@@ -5312,6 +5905,7 @@ function openPriceChangeModal(listingId) {
     db.priceHistory.push({ id: genId('PH'), listingId: l.id, changedAt: today, oldPrice: old, newPrice: np, reason });
     l.priceAsk = np;
     l.updatedAt = now;
+    tryAutoSaveListingValuationSnapshot(l, 'price_change');
     db.activityLogs.push({ id: genId('AL'), date: today, type: '狀態異動', direction: '內部紀錄', note: `開價調整：${old} 萬 → ${np} 萬${reason ? `（${reason}）` : ''}`, contactIds: [], houseId: l.houseId, listingId: l.id, refType: 'listing', refId: l.id, isSystem: true, createdAt: now });
 
     let dropRemCreated = false;
@@ -5496,6 +6090,7 @@ function openOfferModal(listingId, demandId) {
     if (res === '合意成交') {
       l.status = '已成交'; l.closedDate = todayStr(); l.closedPrice = price;
       d.status = '已成交'; d.closedListingId = l.id;
+      tryAutoSaveListingValuationSnapshot(l, 'closed');
     } else {
       l.status = '收斡議價中';
     }
@@ -8038,6 +8633,51 @@ function bindEvents() {
       else if (a === 'market-reload') { captureMarketListScroll(); loadMarketSummary(true); }
       else if (a === 'open-market-share') { openMarketShareModal(); }
       else if (a === 'toggle-market-valuation') { captureMarketListScroll(); marketSandbox.valuationExpanded = !marketSandbox.valuationExpanded; render(); }
+      else if (a === 'market-save-val-snapshot') {
+        captureMarketListScroll();
+        const lId = String(btn.dataset.lid || '');
+        const lObj = getListing(lId);
+        const hObj = lObj ? getHouse(lObj.houseId) : null;
+        if (lObj && hObj && marketSandbox.data) {
+          const commName = hObj.communityId ? (getComm(hObj.communityId)?.title || '') : '';
+          const floorNorm = typeof normalizeFloorPair === 'function'
+            ? normalizeFloorPair(hObj.floor, hObj.floorTotal, `${getHouseDisplayTitle(hObj)} ${hObj.addressRaw || ''} ${hObj.note || ''}`)
+            : { floor: toNullableNumber(hObj.floor), floorTotal: toNullableNumber(hObj.floorTotal) };
+          const snapTarget = {
+            title: getHouseDisplayTitle(hObj),
+            communityName: commName,
+            city: hObj.city || '',
+            district: hObj.district || '',
+            addressRaw: hObj.addressRaw || '',
+            road: extractRoadOnlyForShare(hObj.addressRaw || ''),
+            note: hObj.note || '',
+            buildingType: hObj.buildingType || '',
+            parkingType: hObj.parkingType || '',
+            price: toNullableNumber(lObj.priceAsk),
+            size: toNullableNumber(hObj.pingTotal),
+            rooms: toNullableNumber(hObj.rooms),
+            floor: floorNorm.floor,
+            floorTotal: floorNorm.floorTotal,
+            age: calcHouseAge(hObj.builtDate),
+            isRental: lObj.syncSheet === '租賃' || /月租|租金/.test(String(lObj.viewingRule || '')),
+          };
+          const vRes = computeMarketComparisonValuation(snapTarget, marketSandbox.data, {
+            parkingAdjust: marketSandbox.parkingAdjust,
+            autoFetchComps: false,
+          });
+          if (vRes && vRes.state === 'ready') {
+            saveListingValuationSnapshot(lId, vRes, 'manual');
+            render();
+          } else {
+            showToast('目前尚無可存檔的有效估價基準');
+          }
+        }
+      }
+      else if (a === 'market-del-val-snapshot') {
+        captureMarketListScroll();
+        deleteListingValuationSnapshot(String(btn.dataset.lid || ''), String(btn.dataset.sid || ''));
+        render();
+      }
       else if (a === 'market-open-prop-detail') {
         const ref = String(btn.dataset.ref || '');
         if (ref.startsWith('listing:')) {
