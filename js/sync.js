@@ -103,8 +103,57 @@ function calcHouseAge(builtDate) {
   return Math.max(0, nowYear - westYear);
 }
 
+// 樓層防呆修正：
+// 1. floor > 0 && floorTotal > 0 && floor > floorTotal 時自動交換（防 7F/1F 顛倒）
+// 2. 欄位抓到 4F 但案名／門牌／備註明確標示 1F–3F（如一樓、二樓、三樓、1F–3F）時修正並標記 needsCheck = true
+function normalizeFloorPair(rawFloor, rawFloorTotal, contextText = '') {
+  let floor = toNullableNumber(rawFloor);
+  let floorTotal = toNullableNumber(rawFloorTotal);
+  if (floorTotal !== null && floorTotal <= 0) floorTotal = null;
+
+  let swapped = false;
+  let correctedFromContext = false;
+  let needsCheck = false;
+
+  if (floor !== null && floorTotal !== null && floor > 0 && floorTotal > 0 && floor > floorTotal) {
+    const tmp = floor;
+    floor = floorTotal;
+    floorTotal = tmp;
+    swapped = true;
+  }
+
+  if (floor === 4 && contextText) {
+    const cleaned = String(contextText)
+      .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+      .replace(/[\/／]\s*共?\s*\d+\s*[fF樓層]?/g, ' ')
+      .replace(/共\s*[一二三四五六七八九十\d]+\s*[fF樓層]/g, ' ');
+    const cnMap = { '一': 1, '二': 2, '三': 3, '四': 4 };
+    let ctxFloor = null;
+    const cnM = cleaned.match(/(?:^|[^一二三四五六七八九十百])([一二三四])\s*樓/);
+    if (cnM && cnMap[cnM[1]]) {
+      ctxFloor = cnMap[cnM[1]];
+    } else {
+      const numM = cleaned.match(/(?:^|[^\dBb])([1-4])\s*(?:F|f|樓)(?![\d])/);
+      if (numM) ctxFloor = Number(numM[1]);
+    }
+    if (ctxFloor !== null && ctxFloor >= 1 && ctxFloor <= 4 && ctxFloor !== 4) {
+      floor = ctxFloor;
+      correctedFromContext = true;
+      needsCheck = true;
+    }
+  }
+
+  return {
+    floor: Number.isFinite(floor) ? floor : null,
+    floorTotal: Number.isFinite(floorTotal) && floorTotal > 0 ? floorTotal : null,
+    swapped,
+    correctedFromContext,
+    needsCheck,
+  };
+}
+
 // 解析總表「樓層」或地址中的樓層／總樓層（例：5/12、5F/12F、5樓/共12層、3樓之1）
-function parseMasterFloorInfo(rawFloor, rawAddr = '') {
+function parseMasterFloorInfo(rawFloor, rawAddr = '', contextText = '') {
   const clean = (s) => String(s || '').replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).trim();
   const s = clean(rawFloor);
   let floor = null;
@@ -134,10 +183,7 @@ function parseMasterFloorInfo(rawFloor, rawAddr = '') {
     if (addrFl) floor = Number(addrFl[1]);
   }
 
-  return {
-    floor: Number.isFinite(floor) ? floor : null,
-    floorTotal: Number.isFinite(floorTotal) && floorTotal > 0 ? floorTotal : null,
-  };
+  return normalizeFloorPair(floor, floorTotal, `${rawAddr || ''} ${contextText || ''}`.trim());
 }
 
 // 解析總表「現況格局」房數（例：3房2廳2衛、2+1房、套房→1、開放式→null）
@@ -945,8 +991,9 @@ function normalizeListingBottomMeta(d) {
       const prettyPos = legacyPos.replace(/(\d+)[fF](?:[-之](\d+))?/g, (_, fl, un) => un ? `${fl}樓之${un}` : `${fl}樓`);
       h.addressRaw = `${h.addressRaw}${prettyPos}`;
     }
+    const floorCtx = `${h.title || ''} ${h.addressRaw || ''} ${h.note || ''}`.trim();
     if (rawFloorStr && !/^-?\d+$/.test(rawFloorStr)) {
-      const parsedFl = parseMasterFloorInfo(rawFloorStr, h.addressRaw);
+      const parsedFl = parseMasterFloorInfo(rawFloorStr, h.addressRaw, floorCtx);
       h.floor = parsedFl.floor;
       if (toNullableNumber(h.floorTotal) === null && parsedFl.floorTotal !== null) {
         h.floorTotal = parsedFl.floorTotal;
@@ -954,7 +1001,9 @@ function normalizeListingBottomMeta(d) {
     } else {
       h.floor = toNullableNumber(h.floor);
     }
-    h.floorTotal = toNullableNumber(h.floorTotal);
+    const normFl = normalizeFloorPair(h.floor, h.floorTotal, floorCtx);
+    h.floor = normFl.floor;
+    h.floorTotal = normFl.floorTotal;
     h.rooms = toNullableNumber(h.rooms);
     if (h.hasElevator === true) h.hasElevator = '有';
     else if (h.hasElevator === false) h.hasElevator = '無';
@@ -6386,10 +6435,10 @@ function mergeMasterExcelItems(items, opts) {
     const noteLayoutMatch = incomingNote.match(/格局[：:]\s*([^\n]+)/);
     const rawFloorText = cleanPlaceholder(raw.floor) || (noteFloorMatch ? noteFloorMatch[1].trim() : '');
     const rawLayoutText = cleanPlaceholder(raw.layout) || (noteLayoutMatch ? noteLayoutMatch[1].trim() : '');
-    const parsedFloor = parseMasterFloorInfo(rawFloorText, addressRaw);
+    const title = cleanPlaceholder(raw.title) || (addressRaw ? `${district} ${addressRaw}` : `${sheetName}物件 ${extRef}`.trim());
+    const parsedFloor = parseMasterFloorInfo(rawFloorText, addressRaw, `${title} ${incomingNote}`);
     const parsedRooms = parseMasterRoomsCount(rawLayoutText);
     const commName = cleanCommunityName(raw.communityName) || extractCommunityNameFromText(incomingNote);
-    const title = cleanPlaceholder(raw.title) || (addressRaw ? `${district} ${addressRaw}` : `${sheetName}物件 ${extRef}`.trim());
     const isPersonalItem = isPersonalAgentMatch([incomingNote, raw.agent, raw.handler].filter(Boolean).join(' '));
 
     if (extRefNorm) incomingExtRefs.add(extRefNorm);

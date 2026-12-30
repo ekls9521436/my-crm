@@ -503,14 +503,21 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
     const safeRoad = typeof extractRoadOnlyForShare === 'function'
       ? extractRoadOnlyForShare(c.road || '')
       : String(c.road || '').trim();
+    const floorNorm = typeof normalizeFloorPair === 'function'
+      ? normalizeFloorPair(c.floor, c.floorTotal, `${c.title || ''} ${safeRoad || ''}`)
+      : { floor: toNullableNumber(c.floor), floorTotal: toNullableNumber(c.floorTotal), needsCheck: false };
     const target = {
+      title: c.title || '',
       district: c.district || payload.area || '',
       road: safeRoad,
       price: toNullableNumber(c.price),
       rooms: toNullableNumber(c.rooms),
       size: toNullableNumber(c.size),
+      floor: floorNorm.floor,
+      floorTotal: floorNorm.floorTotal,
       age: toNullableNumber(c.age),
       buildingType: c.buildingType || '',
+      parkingType: c.parkingType || '',
       isRental: Boolean(c.isRental),
     };
     const publishedDate = String(payload.generatedAt || '').trim();
@@ -527,14 +534,14 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
         ${target.price !== null ? `<span>總價：<b class="text-[var(--foreground)]">${target.price} 萬</b></span>` : ''}
         ${target.size !== null ? `<span>坪數：<b class="text-[var(--foreground)]">${target.size} 坪</b></span>` : ''}
         ${target.rooms !== null ? `<span>格局：<b class="text-[var(--foreground)]">${target.rooms} 房</b></span>` : ''}
-        ${toNullableNumber(c.floor) !== null ? `<span>樓層：<b class="text-[var(--foreground)]">${c.floor}F${toNullableNumber(c.floorTotal) !== null ? `/${c.floorTotal}F` : ''}</b></span>` : ''}
+        ${floorNorm.floor !== null ? `<span>樓層：<b class="text-[var(--foreground)]">${floorNorm.floor}F${floorNorm.floorTotal !== null ? `/${floorNorm.floorTotal}F` : ''}${floorNorm.needsCheck ? '（待核對）' : ''}</b></span>` : ''}
         ${target.age !== null ? `<span>屋齡：<b class="text-[var(--foreground)]">約 ${target.age} 年</b></span>` : ''}
       </div>
     `;
 
     const showPriceAdvice = payload.includePriceAdvice === true;
     const priceAdviceAnchors = showPriceAdvice && typeof calcMarketPriceAdviceAnchors === 'function'
-      ? calcMarketPriceAdviceAnchors(target.size, target.district || payload.area, target.buildingType, marketData, target.isRental)
+      ? calcMarketPriceAdviceAnchors(target.size, target.district || payload.area, target.buildingType, marketData, target.isRental, target.age)
       : null;
 
     if (payload.caseMode === 'analysis') {
@@ -562,6 +569,9 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
       const adviceHtml = (!isExcluded && priceAdviceAnchors && typeof renderMarketPriceAdviceCards === 'function')
         ? renderMarketPriceAdviceCards(priceAdviceAnchors)
         : '';
+      const specialFlagsHtml = (!isExcluded && typeof detectPropertySpecialFlags === 'function' && typeof renderSpecialPropertyFlagsTip === 'function')
+        ? renderSpecialPropertyFlagsTip(detectPropertySpecialFlags(target))
+        : '';
       const highAgeHtml = isExcluded ? '' : renderHighAgePracticalTip(target.age);
       caseSectionHtml = `
         <section class="card p-4 sm:p-5 space-y-3">
@@ -580,6 +590,7 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
           </div>
           ${adviceHtml}
           ${compositeHtml}
+          ${specialFlagsHtml}
           ${highAgeHtml}
         </section>
       `;
