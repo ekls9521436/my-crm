@@ -895,6 +895,10 @@ function pruneOrphanedActivityLogs(d) {
 }
 
 function normalizeListingBottomMeta(d) {
+  if (!d.meta || typeof d.meta !== 'object') d.meta = {};
+  if (!d.meta.masterSyncKeepDecisions || typeof d.meta.masterSyncKeepDecisions !== 'object' || Array.isArray(d.meta.masterSyncKeepDecisions)) {
+    d.meta.masterSyncKeepDecisions = {};
+  }
   const listingById = new Map((d.listings || []).map((l) => [l.id, l]));
   const commIdSet = new Set((d.communities || []).map((c) => c.id));
   (d.listings || []).forEach((l) => {
@@ -5306,6 +5310,68 @@ function applyDelistedListingStatus(listingId, newStatus) {
   return true;
 }
 
+function normalizeMasterDiffSnapVal(val, fieldKey) {
+  if (val === null || val === undefined) return '';
+  if (fieldKey === 'priceAsk') {
+    const n = Number(val);
+    return Number.isFinite(n) ? String(Math.round(n * 1000) / 1000) : '';
+  }
+  if (fieldKey === 'pingTotal') {
+    const n = Number(val);
+    return Number.isFinite(n) ? n.toFixed(2) : '';
+  }
+  return String(val).replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+}
+
+function getMasterSyncKeepMap() {
+  if (!db.meta || typeof db.meta !== 'object') db.meta = {};
+  if (!db.meta.masterSyncKeepDecisions || typeof db.meta.masterSyncKeepDecisions !== 'object' || Array.isArray(db.meta.masterSyncKeepDecisions)) {
+    db.meta.masterSyncKeepDecisions = {};
+  }
+  return db.meta.masterSyncKeepDecisions;
+}
+
+function makeMasterDiffKeepKey(listingId, fieldKey) {
+  return `${String(listingId || '').trim()}::${String(fieldKey || '').trim()}`;
+}
+
+function recordMasterDiffKeep(diffItem, fieldObj) {
+  if (!diffItem || !diffItem.listingId || !fieldObj || !fieldObj.key) return false;
+  const map = getMasterSyncKeepMap();
+  const key = makeMasterDiffKeepKey(diffItem.listingId, fieldObj.key);
+  map[key] = {
+    listingId: diffItem.listingId,
+    externalRef: diffItem.externalRef || '',
+    fieldKey: fieldObj.key,
+    localVal: normalizeMasterDiffSnapVal(fieldObj.localVal, fieldObj.key),
+    incomingVal: normalizeMasterDiffSnapVal(fieldObj.incomingVal, fieldObj.key),
+    keptAt: nowIso(),
+  };
+  return true;
+}
+
+function clearMasterDiffKeep(listingId, fieldKey) {
+  const map = getMasterSyncKeepMap();
+  const key = makeMasterDiffKeepKey(listingId, fieldKey);
+  if (key in map) delete map[key];
+}
+
+function shouldSkipKeptMasterDiff(listingId, fieldObj) {
+  if (!listingId || !fieldObj || !fieldObj.key) return false;
+  const map = getMasterSyncKeepMap();
+  const key = makeMasterDiffKeepKey(listingId, fieldObj.key);
+  const rec = map[key];
+  if (!rec || typeof rec !== 'object') return false;
+  const curLocal = normalizeMasterDiffSnapVal(fieldObj.localVal, fieldObj.key);
+  const curIncoming = normalizeMasterDiffSnapVal(fieldObj.incomingVal, fieldObj.key);
+  if (rec.localVal === curLocal && rec.incomingVal === curIncoming) {
+    return true;
+  }
+  // 若本地值或總表值任一方已變動，清除舊保留紀錄並重新提示確認
+  delete map[key];
+  return false;
+}
+
 function applyMasterDiffField(diffItem, fieldObj) {
   if (!diffItem || !fieldObj || fieldObj.resolution) return false;
   const l = getListing(diffItem.listingId);
@@ -5373,7 +5439,9 @@ function applyMasterDiffField(diffItem, fieldObj) {
     }
   } else if (fieldObj.key === 'contractEnd' || fieldObj.key === 'contractType' || fieldObj.key === 'viewingRule') {
     if (!l) return false;
-    l[fieldObj.key] = fieldObj.incomingVal;
+    l[fieldObj.key] = fieldObj.key === 'viewingRule'
+      ? normalizeMasterDiffSnapVal(fieldObj.incomingVal, 'viewingRule')
+      : fieldObj.incomingVal;
     l.updatedAt = now;
     db.activityLogs.push({
       id: genId('AL'),
@@ -5434,6 +5502,7 @@ function applyMasterDiffField(diffItem, fieldObj) {
     return false;
   }
 
+  if (l?.id) clearMasterDiffKeep(l.id, fieldObj.key);
   fieldObj.resolution = 'excel';
   const allResolved = (diffItem.fields || []).every((f) => f.resolution);
   if (allResolved) {
@@ -5456,6 +5525,7 @@ function mergeMasterExcelItems(items, opts) {
     priceUpdated: 0,
     metaUpdated: 0,
     skipped: 0,
+    keptDiffSkipped: 0,
     personalDetected: 0,
     protectedSkipped: 0,
     protectedSkippedList: [],
@@ -5512,7 +5582,7 @@ function mergeMasterExcelItems(items, opts) {
     const extRef = cleanPlaceholder(raw.externalRef);
     const extRefNorm = normCode(extRef);
     const incomingAsk = Number(raw.priceAsk) || 0;
-    const incomingNote = String(raw.note || '').trim();
+    const incomingNote = normalizeMasterDiffSnapVal(raw.note, 'viewingRule');
     const incomingEnd = cleanPlaceholder(raw.contractEnd);
     const incomingCType = raw.contractType === '專任' ? '專任' : '一般';
     const bType = BUILDING_TYPES.includes(raw.buildingType) ? raw.buildingType : mapBuildingType(raw.buildingType);
@@ -5560,7 +5630,7 @@ function mergeMasterExcelItems(items, opts) {
       matchedListingIds.add(matchedListing.id);
       let changedPrice = false;
       let changedMeta = false;
-      const fieldDiffs = [];
+      const rawFieldDiffs = [];
 
       if (sheetName && matchedListing.syncSheet !== sheetName) {
         matchedListing.syncSheet = sheetName;
@@ -5580,6 +5650,7 @@ function mergeMasterExcelItems(items, opts) {
           note: `✨ 總表同步偵測承辦含佳麒，案件來源由「${prevSrc}」自動歸類為「個人」${extRef ? `（${extRef}）` : ''}`,
           contactIds: [],
           houseId: matchedListing.houseId || '',
+          listingId: matchedListing.id,
           refType: 'listing',
           refId: matchedListing.id,
           isSystem: true,
@@ -5600,8 +5671,8 @@ function mergeMasterExcelItems(items, opts) {
       if (incomingAsk > 0 && localAsk === 0) {
         matchedListing.priceAsk = incomingAsk;
         changedMeta = true;
-      } else if (incomingAsk > 0 && localAsk !== incomingAsk) {
-        fieldDiffs.push({
+      } else if (incomingAsk > 0 && Math.abs(localAsk - incomingAsk) >= 0.001) {
+        rawFieldDiffs.push({
           key: 'priceAsk',
           label: '開價',
           localDisplay: `${localAsk} 萬`,
@@ -5618,7 +5689,7 @@ function mergeMasterExcelItems(items, opts) {
         matchedListing.contractEnd = incomingEnd;
         changedMeta = true;
       } else if (incomingEnd && localEnd && localEnd !== incomingEnd) {
-        fieldDiffs.push({
+        rawFieldDiffs.push({
           key: 'contractEnd',
           label: '委託到期日',
           localDisplay: localEnd,
@@ -5635,7 +5706,7 @@ function mergeMasterExcelItems(items, opts) {
         matchedListing.contractType = incomingCType;
         changedMeta = true;
       } else if (incomingCType && localCType && localCType !== incomingCType) {
-        fieldDiffs.push({
+        rawFieldDiffs.push({
           key: 'contractType',
           label: '委託類型',
           localDisplay: localCType,
@@ -5646,14 +5717,14 @@ function mergeMasterExcelItems(items, opts) {
         });
       }
 
-      // 4) 承辦／帶看備註比對
-      const localRule = String(matchedListing.viewingRule || '').trim();
+      // 4) 承辦／帶看備註比對（統一換行符避免 CRLF/LF 假差異）
+      const localRule = normalizeMasterDiffSnapVal(matchedListing.viewingRule, 'viewingRule');
       if (incomingNote && !localRule) {
         matchedListing.viewingRule = incomingNote;
         changedMeta = true;
       } else if (incomingNote && localRule && localRule !== incomingNote) {
         const trimPreview = (s) => (s.length > 72 ? s.slice(0, 72) + '…' : s);
-        fieldDiffs.push({
+        rawFieldDiffs.push({
           key: 'viewingRule',
           label: '承辦／帶看備註',
           localDisplay: trimPreview(localRule),
@@ -5671,7 +5742,7 @@ function mergeMasterExcelItems(items, opts) {
           matchedHouse.title = title;
           changedMeta = true;
         } else if (title && localTitle && localTitle !== title) {
-          fieldDiffs.push({
+          rawFieldDiffs.push({
             key: 'title',
             label: '案名',
             localDisplay: localTitle,
@@ -5688,7 +5759,7 @@ function mergeMasterExcelItems(items, opts) {
           matchedHouse.pingTotal = incPing;
           changedMeta = true;
         } else if (incPing > 0 && localPing > 0 && Math.abs(localPing - incPing) >= 0.01) {
-          fieldDiffs.push({
+          rawFieldDiffs.push({
             key: 'pingTotal',
             label: '權狀總坪',
             localDisplay: `${localPing} 坪`,
@@ -5703,7 +5774,7 @@ function mergeMasterExcelItems(items, opts) {
           matchedHouse.parkingType = pType;
           changedMeta = true;
         } else if (pType && matchedHouse.parkingType && matchedHouse.parkingType !== pType) {
-          fieldDiffs.push({
+          rawFieldDiffs.push({
             key: 'parkingType',
             label: '車位',
             localDisplay: matchedHouse.parkingType,
@@ -5723,7 +5794,7 @@ function mergeMasterExcelItems(items, opts) {
         } else if (matchedHouse.communityId && commName) {
           const boundComm = getComm(matchedHouse.communityId);
           if (!boundComm || !isCommunityNameMatch(boundComm, commName)) {
-            fieldDiffs.push({
+            rawFieldDiffs.push({
               key: 'community',
               label: '所屬社區',
               localDisplay: boundComm ? boundComm.title : '（無效社區）',
@@ -5743,6 +5814,17 @@ function mergeMasterExcelItems(items, opts) {
         if (toNullableNumber(matchedHouse.floorTotal) === null && parsedFloor.floorTotal !== null) { matchedHouse.floorTotal = parsedFloor.floorTotal; changedMeta = true; }
         if (changedMeta) matchedHouse.updatedAt = now;
       }
+
+      // 過濾使用者先前已「保留目前」且本地／總表值皆未變動的欄位（force 覆蓋模式則無視保留紀錄）
+      const fieldDiffs = forceOverwriteProtected
+        ? rawFieldDiffs
+        : rawFieldDiffs.filter((fObj) => {
+            if (shouldSkipKeptMasterDiff(matchedListing.id, fObj)) {
+              stats.keptDiffSkipped++;
+              return false;
+            }
+            return true;
+          });
 
       if (fieldDiffs.length > 0) {
         const diffEntry = {
@@ -6071,8 +6153,10 @@ function openMasterExcelSyncModal() {
               </div>
               <div class="flex flex-wrap gap-1.5 text-[11px] text-[var(--muted-foreground)]">
                 ${Object.entries(lastResult.sheetStats || {}).map(([k, v]) => `<span class="px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)]">${esc(k)}：<b>${v}</b> 筆</span>`).join('')}
+                ${lastResult.stats.keptDiffSkipped > 0 ? `<span class="px-2 py-0.5 rounded-full tint-muted font-semibold">✓ 已保留略過：<b>${lastResult.stats.keptDiffSkipped}</b> 欄</span>` : ''}
                 ${lastResult.stats.personalDetected > 0 ? `<span class="px-2 py-0.5 rounded-full tint-success font-bold">✨ 辨識個人案（佳麒）：${lastResult.stats.personalDetected} 筆</span>` : ''}
                 ${(lastResult.stats.communitiesCreated > 0 || lastResult.stats.housesLinkedCommunity > 0) ? `<span class="px-2 py-0.5 rounded-full tint-primary font-bold">🏢 關聯社區：${lastResult.stats.housesLinkedCommunity} 筆（新建 ${lastResult.stats.communitiesCreated} 個${lastResult.stats.communitiesMatchedByAddress > 0 ? `・地址相似 ${lastResult.stats.communitiesMatchedByAddress} 筆` : ''}）</span>` : ''}
+                ${Object.keys(getMasterSyncKeepMap()).length > 0 ? `<button type="button" id="ms-reset-kept" class="px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)] hover:border-[var(--primary)] hover:text-[var(--primary)]">↺ 重設保留紀錄 (${Object.keys(getMasterSyncKeepMap()).length})</button>` : ''}
               </div>
 
               ${diffList.length > 0 ? `
@@ -6252,6 +6336,15 @@ function openMasterExcelSyncModal() {
     const forceEl = document.getElementById('ms-force-overwrite');
     if (forceEl) forceEl.onchange = () => { forceOverwriteProtected = forceEl.checked; };
 
+    const resetKeptBtn = document.getElementById('ms-reset-kept');
+    if (resetKeptBtn) resetKeptBtn.onclick = () => {
+      const cnt = Object.keys(getMasterSyncKeepMap()).length;
+      if (cnt === 0) return;
+      db.meta.masterSyncKeepDecisions = {};
+      persist(`已清除 ${cnt} 筆總表「保留目前」紀錄，下次同步將重新比對`);
+      renderSyncModal();
+    };
+
     // Per-field diff actions
     document.querySelectorAll('[data-ms-df-item]').forEach((btn) => {
       btn.onclick = () => {
@@ -6268,9 +6361,11 @@ function openMasterExcelSyncModal() {
           }
         } else {
           fObj.resolution = 'local';
+          recordMasterDiffKeep(dItem, fObj);
           if (dItem.fields.every((f) => f.resolution)) {
             dItem.resolution = dItem.fields.every((f) => f.resolution === 'local') ? 'local' : 'partial';
           }
+          persist(`✓ 已保留「${dItem.title}」的目前${fObj.label}（總表未變動前不再跳出）`);
         }
         renderSyncModal();
       };
@@ -6284,18 +6379,22 @@ function openMasterExcelSyncModal() {
         const dItem = lastResult?.stats?.diffList?.[dIdx];
         if (!dItem || dItem.resolution) return;
         let applied = 0;
+        let kept = 0;
         (dItem.fields || []).forEach((fObj) => {
           if (fObj.resolution) return;
           if (act === 'excel') {
             if (applyMasterDiffField(dItem, fObj)) applied++;
           } else {
             fObj.resolution = 'local';
+            if (recordMasterDiffKeep(dItem, fObj)) kept++;
           }
         });
         dItem.resolution = act === 'excel' ? 'excel' : 'local';
         if (applied > 0) {
           persist(`✓ 已套用「${dItem.title}」共 ${applied} 項總表更新`);
           render();
+        } else if (kept > 0) {
+          persist(`✓ 已保留「${dItem.title}」共 ${kept} 項目前值（總表未變動前不再跳出）`);
         }
         renderSyncModal();
       };
@@ -6328,10 +6427,25 @@ function openMasterExcelSyncModal() {
     };
     const diffKeepAll = document.getElementById('ms-diff-keep-all');
     if (diffKeepAll) diffKeepAll.onclick = () => {
+      let keptFields = 0;
+      let keptListings = 0;
       (lastResult?.stats?.diffList || []).forEach((dItem) => {
-        (dItem.fields || []).forEach((fObj) => { if (!fObj.resolution) fObj.resolution = 'local'; });
-        if (!dItem.resolution) dItem.resolution = 'local';
+        let hit = false;
+        (dItem.fields || []).forEach((fObj) => {
+          if (!fObj.resolution) {
+            fObj.resolution = 'local';
+            if (recordMasterDiffKeep(dItem, fObj)) keptFields++;
+            hit = true;
+          }
+        });
+        if (!dItem.resolution && hit) {
+          dItem.resolution = 'local';
+          keptListings++;
+        }
       });
+      if (keptFields > 0) {
+        persist(`✓ 已批次保留 ${keptListings} 筆物件（共 ${keptFields} 欄位）目前值（總表未變動前不再跳出）`);
+      }
       renderSyncModal();
     };
 
