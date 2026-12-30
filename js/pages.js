@@ -701,6 +701,7 @@ const marketSandbox = {
   topologyCache: { status: 'idle', data: null }, // V1.1.0 中山區 B01 拓撲底圖快取（Z1–Z4、42 里）
   parkingAdjust: { enabled: false, priceWan: '', ping: '' }, // 唯讀車位拆算試算（不寫回 db）
   valuationExpanded: false, // 參考價格與推薦預設縮列，點開才顯示
+  chartsExpanded: false, // 詳細圖表（建物／坪數／總價帶占比）預設縮列，點開才顯示
   scope: 'taipei', // 'taipei' | 'ntpc' | 'national'（頁籤順序：台北｜新北｜全國）
   selectedTaipeiDist: '台北全區', // '台北全區' | 台北 12 區
   selectedNtpcDist: '新北全區', // '新北全區' | 新北 29 區
@@ -2724,7 +2725,8 @@ function buildValuationSnapshotRecord(listingObj, valRes, marketData, trigger = 
   const nowStr = new Date().toLocaleString('sv-SE', { hour12: false }).slice(0, 16);
   const topBrief = (valRes.topComps || []).slice(0, 3).map((r) => {
     const c = r.comp || {};
-    const loc = [c.cm, c.rd].filter(Boolean).join('・') || valRes.distLabel;
+    const compAddr = String(c.ad || c.addr || c.rd || '').trim();
+    const loc = [c.cm && (!compAddr || !compAddr.includes(c.cm)) ? c.cm : '', compAddr].filter(Boolean).join('・') || valRes.distLabel;
     return `${String(c.d || '').slice(0, 7)} ${loc} ${r.rawUnit.toFixed(1)}萬/坪`;
   });
   return {
@@ -2972,7 +2974,8 @@ function renderMarketValuationPanel(val, opts = {}) {
       <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] divide-y divide-[var(--card-border)] text-[11px]">
         ${val.topComps.map((r) => {
           const c = r.comp;
-          const loc = [c.cm, c.rd].filter(Boolean).join('・') || val.distLabel;
+          const compAddr = isInternal ? String(c.ad || c.addr || c.rd || '').trim() : String(c.rd || '').trim();
+          const loc = [c.cm && (!compAddr || !compAddr.includes(c.cm)) ? c.cm : '', compAddr].filter(Boolean).join('・') || val.distLabel;
           const meta = [
             c.s ? `${c.s}坪` : '',
             c.a !== null && c.a !== undefined ? `${c.a}年` : '',
@@ -2984,17 +2987,17 @@ function renderMarketValuationPanel(val, opts = {}) {
           const softBadges = (r.softSpecialTags || []).map((tg) => `<span class="px-1 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 shrink-0">${esc(tg)}</span>`).join('');
           const pkBadge = r.parkingPurified ? `<span class="px-1 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 shrink-0">純房</span>` : '';
           return `
-            <div class="px-3 py-2 flex items-center justify-between gap-2">
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-1 min-w-0 flex-wrap">
+            <div class="px-3 py-2 flex items-start justify-between gap-2">
+              <div class="min-w-0 flex-1 space-y-0.5">
+                <div class="flex items-center gap-1 flex-wrap">
                   <span class="px-1.5 py-0.5 rounded text-[10px] font-bold tint-primary shrink-0">${esc(r.matchTag)}</span>
                   ${softBadges}${pkBadge}
-                  <span class="font-semibold text-[var(--foreground)] truncate">${esc(loc)}</span>
                   <span class="text-[var(--muted-foreground)] shrink-0 tabular-nums">${esc(String(c.d || '').slice(0, 7))}</span>
                 </div>
-                ${meta ? `<div class="text-[var(--muted-foreground)] mt-0.5 tabular-nums">${esc(meta)}</div>` : ''}
+                <div class="font-semibold text-[var(--foreground)] break-words leading-snug">${esc(loc)}</div>
+                ${meta ? `<div class="text-[var(--muted-foreground)] tabular-nums">${esc(meta)}</div>` : ''}
               </div>
-              <div class="text-right shrink-0 tabular-nums">
+              <div class="text-right shrink-0 tabular-nums pt-0.5">
                 <div class="font-extrabold text-[var(--primary)]">${r.rawUnit.toFixed(1)} <span class="font-normal text-[var(--muted-foreground)]">萬/坪</span></div>
                 <div class="text-[10px] text-[var(--muted-foreground)]">${c.p ? `${Math.round(c.p).toLocaleString()}萬` : ''}${esc(adjStr)}</div>
               </div>
@@ -3197,14 +3200,14 @@ function renderCrmCompetitorsCard(compRes, targetUnitPrice) {
       ${vsText ? `<div class="text-[11px] font-semibold text-[var(--primary)]">・${esc(vsText)}</div>` : ''}
       <div class="rounded-lg border border-[var(--card-border)] bg-[var(--card)] divide-y divide-[var(--card-border)] text-[11px]">
         ${compRes.items.map((it) => `
-          <div class="px-2.5 py-1.5 flex items-center justify-between gap-2">
-            <div class="min-w-0 flex-1 flex items-center gap-1 overflow-hidden">
-              <span class="px-1 py-0.5 rounded text-[10px] font-semibold tint-muted shrink-0">${esc(it.source)}</span>
-              <button type="button" data-act="market-open-prop-detail" data-ref="listing:${esc(it.listingId)}" class="font-semibold text-[var(--primary)] hover:underline underline-offset-2 truncate text-left cursor-pointer" title="點擊前往銷售庫存詳情">${esc(it.title)} ↗</button>
-              <span class="text-[var(--muted-foreground)] shrink-0 tabular-nums">${it.size}坪${it.age !== null ? `・${it.age}年` : ''}</span>
+          <div class="px-2.5 py-2 space-y-1">
+            <div class="flex items-start gap-1.5">
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold tint-muted shrink-0 mt-0.5">${esc(it.source)}</span>
+              <button type="button" data-act="market-open-prop-detail" data-ref="listing:${esc(it.listingId)}" class="font-semibold text-[var(--primary)] hover:underline underline-offset-2 text-left break-words leading-snug cursor-pointer" title="點擊前往銷售庫存詳情">${esc(it.title)} ↗</button>
             </div>
-            <div class="shrink-0 tabular-nums font-bold text-[var(--foreground)]">
-              ${it.priceAsk.toLocaleString()}萬 <span class="text-[var(--muted-foreground)] font-normal">(${it.unitPrice}萬/坪)</span>
+            <div class="flex items-center justify-between gap-2 text-[11px] tabular-nums pl-0.5">
+              <span class="text-[var(--muted-foreground)]">${it.size}坪${it.age !== null ? `・${it.age}年` : ''}</span>
+              <span class="font-bold text-[var(--foreground)]">${it.priceAsk.toLocaleString()}萬 <span class="text-[var(--muted-foreground)] font-normal">(${it.unitPrice}萬/坪)</span></span>
             </div>
           </div>
         `).join('')}
@@ -3691,10 +3694,10 @@ function renderMarketCalculatorBody(engineReady) {
             </div>
           </div>
           ${threeIndHtml}
-          ${valuationHtml}
           ${compositeHtml}
           ${specialFlagsHtml}
           ${highAgeHtml}
+          ${valuationHtml}
         </div>
       `;
     }
@@ -3957,12 +3960,23 @@ function renderMarketPanel() {
 
           ${renderMarketExtMetrics(distData)}
 
-          ${barCards.length ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${barCards.join('')}</div>` : ''}
-          ${data?.quality ? `
-            <div class="pt-1 text-[10px] text-[var(--muted-foreground)] flex flex-wrap items-center gap-x-2.5 gap-y-0.5 tabular-nums">
-              <span>🛡 引擎清洗：已排除異常單價 ${Number(data.quality.rejectedAnomalyCount || 0).toLocaleString()} 筆</span>
-              ${Number(data.quality.topologyTaggedCount) > 0 ? `<span>· 中山 B01 拓撲定位 ${Number(data.quality.topologyTaggedCount).toLocaleString()} 筆</span>` : ''}
-              ${data.version ? `<span>· 引擎 v${esc(data.version)}</span>` : ''}
+          ${barCards.length ? `
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--background)] ${marketSandbox.chartsExpanded ? 'p-3 space-y-2.5' : 'px-3 py-2'}">
+              <button type="button" data-act="toggle-market-charts" class="w-full text-left flex items-center justify-between gap-2 cursor-pointer select-none">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="text-xs font-bold text-[var(--foreground)]">📊 詳細圖表</span>
+                  <span class="text-[11px] text-[var(--muted-foreground)] truncate">建物類型・坪數帶・總價帶占比</span>
+                </div>
+                <span class="text-[11px] font-semibold text-[var(--primary)] whitespace-nowrap shrink-0">${marketSandbox.chartsExpanded ? '收合 ▴' : '展開 ▾'}</span>
+              </button>
+              ${marketSandbox.chartsExpanded ? `<div class="pt-2 border-t border-[var(--card-border)] grid grid-cols-1 md:grid-cols-2 gap-3">${barCards.join('')}</div>` : ''}
+            </div>
+          ` : ''}
+          ${(data?.quality || data?.version) ? `
+            <div class="pt-1 text-[10px] text-[var(--muted-foreground)] flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+              ${data?.quality ? `<span>數據提純：排除 ${Number(data.quality.rejectedAnomalyCount || 0).toLocaleString()} 筆</span>` : ''}
+              ${(data?.quality && data?.version) ? `<span class="opacity-50">｜</span>` : ''}
+              ${data?.version ? `<span>市調引擎：v${esc(data.version)}</span>` : ''}
             </div>
           ` : ''}
         ` : `
@@ -4257,7 +4271,7 @@ function renderMarketSandboxAnalysisWithAdvice(target, marketData) {
         ${marketSandbox.valuationExpanded ? `<div class="pt-3 border-t border-[var(--card-border)]">${competitorsHtml}</div>` : ''}
       </div>
     ` : '');
-  return `${threeIndHtml}${valuationHtml}${reportHtml}`;
+  return `${threeIndHtml}${reportHtml}${valuationHtml}`;
 }
 
 function buildMarketSharePayload(scope, area, caseMode, includePriceAdvice = false, audience = 'owner') {
@@ -8633,6 +8647,7 @@ function bindEvents() {
       else if (a === 'market-reload') { captureMarketListScroll(); loadMarketSummary(true); }
       else if (a === 'open-market-share') { openMarketShareModal(); }
       else if (a === 'toggle-market-valuation') { captureMarketListScroll(); marketSandbox.valuationExpanded = !marketSandbox.valuationExpanded; render(); }
+      else if (a === 'toggle-market-charts') { captureMarketListScroll(); marketSandbox.chartsExpanded = !marketSandbox.chartsExpanded; render(); }
       else if (a === 'market-save-val-snapshot') {
         captureMarketListScroll();
         const lId = String(btn.dataset.lid || '');
