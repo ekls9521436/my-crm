@@ -403,7 +403,16 @@ async function fetchSharePayload(opts, consume) {
       const resp = await fetch(`${MARKET_SUMMARY_URL}?t=${Date.now()}`, { cache: 'no-store' });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const marketData = await resp.json();
-      return { ok: true, share: { type: 'market', payload, marketData } };
+      let compsData = null;
+      if (payload.includePriceAdvice === true && payload.caseMode !== 'none' && payload.caseData && typeof fetchDistrictCompsFromEngine === 'function') {
+        try {
+          const targetDist = payload.caseData.district || payload.area || '';
+          compsData = await fetchDistrictCompsFromEngine(targetDist, marketData);
+        } catch (_) {
+          compsData = null;
+        }
+      }
+      return { ok: true, share: { type: 'market', payload, marketData, compsData } };
     } catch (err) {
       return { ok: false, error: `無法載入市場行情數據（${err?.message || '網路異常'}）。` };
     }
@@ -472,6 +481,7 @@ function renderPresentationConfirmGate(root, meta, onConfirm, allowExit) {
 function renderMarketSharePresentation(root, shareObj, allowExit) {
   const payload = shareObj?.payload || shareObj?.report || {};
   const marketData = shareObj?.marketData || marketSandbox.data || null;
+  const compsData = shareObj?.compsData || null;
   const view = resolveMarketAreaSummaryByScope(payload.scope || 'taipei', payload.area || '中山區', marketData);
   const distData = view.summary;
   const avgUnitPrice = (distData && distData.avgUnitPrice) || {};
@@ -508,6 +518,7 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
       : { floor: toNullableNumber(c.floor), floorTotal: toNullableNumber(c.floorTotal), needsCheck: false };
     const target = {
       title: c.title || '',
+      communityName: c.communityName || '',
       district: c.district || payload.area || '',
       road: safeRoad,
       price: toNullableNumber(c.price),
@@ -529,6 +540,7 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
       <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs flex flex-wrap gap-x-3 gap-y-1 text-[var(--muted-foreground)]">
         <span class="font-bold text-[var(--primary)] w-full sm:w-auto">📌 ${esc(c.title || '分析案件')}</span>
         ${target.district ? `<span>區域：<b class="text-[var(--foreground)]">${esc(`${c.city || ''}${target.district}`)}</b></span>` : ''}
+        ${target.communityName ? `<span>社區：<b class="text-[var(--foreground)]">${esc(target.communityName)}</b></span>` : ''}
         ${target.road ? `<span>路段：<b class="text-[var(--foreground)]">${esc(target.road)}</b></span>` : ''}
         ${target.buildingType ? `<span>類型：<b class="text-[var(--foreground)]">${esc(target.buildingType)}</b></span>` : ''}
         ${target.price !== null ? `<span>總價：<b class="text-[var(--foreground)]">${target.price} 萬</b></span>` : ''}
@@ -540,14 +552,14 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
     `;
 
     const showPriceAdvice = payload.includePriceAdvice === true;
-    const priceAdviceAnchors = showPriceAdvice && typeof calcMarketPriceAdviceAnchors === 'function'
-      ? calcMarketPriceAdviceAnchors(target.size, target.district || payload.area, target.buildingType, marketData, target.isRental, target.age)
+    const shareValuation = (showPriceAdvice && typeof computeMarketComparisonValuation === 'function')
+      ? computeMarketComparisonValuation(target, marketData, { compsData, autoFetchComps: false })
       : null;
+    const shareValuationHtml = (shareValuation && shareValuation.state === 'ready' && typeof renderMarketValuationPanel === 'function')
+      ? renderMarketValuationPanel(shareValuation, { isInternal: false, showParkingControl: false })
+      : '';
 
     if (payload.caseMode === 'analysis') {
-      const adviceHtml = priceAdviceAnchors && typeof renderMarketPriceAdviceCards === 'function'
-        ? renderMarketPriceAdviceCards(priceAdviceAnchors)
-        : '';
       caseSectionHtml = `
         <section class="card p-4 sm:p-5 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -555,7 +567,7 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
             ${publishBadgeHtml}
           </div>
           ${specsHtml}
-          ${adviceHtml}
+          ${shareValuationHtml}
           ${renderMarketAnalysisReport(target, marketData)}
         </section>
       `;
@@ -566,9 +578,7 @@ function renderMarketSharePresentation(root, shareObj, allowExit) {
         ? null
         : calcUnitPriceDiffInsight(target.price, target.size, target.district, target.buildingType, marketData);
       const compositeHtml = isExcluded ? '' : renderMarketPropCompositeSummary(target, marketData);
-      const adviceHtml = (!isExcluded && priceAdviceAnchors && typeof renderMarketPriceAdviceCards === 'function')
-        ? renderMarketPriceAdviceCards(priceAdviceAnchors)
-        : '';
+      const adviceHtml = isExcluded ? '' : shareValuationHtml;
       const specialFlagsHtml = (!isExcluded && typeof detectPropertySpecialFlags === 'function' && typeof renderSpecialPropertyFlagsTip === 'function')
         ? renderSpecialPropertyFlagsTip(detectPropertySpecialFlags(target))
         : '';
