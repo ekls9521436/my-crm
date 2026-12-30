@@ -2548,6 +2548,8 @@ const BACKUP_CYCLE_OPTIONS = [
   { days: 7, label: '7天' },
   { days: 30, label: '1月' },
 ];
+const AUTO_BACKUP_FILE_RE = /^C\.C\.LIN_每週備份_(\d{4}-\d{2}-\d{2})\.json$/i;
+let autoBackupInFlight = false;
 
 function getBackupCycleDays() {
   const d = Number(cloudCfg.backupCycleDays);
@@ -2557,6 +2559,19 @@ function getBackupCycleDays() {
 function getBackupCycleLabel(days = getBackupCycleDays()) {
   const found = BACKUP_CYCLE_OPTIONS.find((opt) => opt.days === Number(days));
   return found ? found.label : '7天';
+}
+
+function extractLatestAutoBackupDate(backups) {
+  if (!Array.isArray(backups)) return '';
+  let latest = '';
+  backups.forEach((b) => {
+    const name = String(b?.name || '');
+    const m = name.match(AUTO_BACKUP_FILE_RE);
+    if (!m) return;
+    const dStr = m[1];
+    if (!latest || dStr > latest) latest = dStr;
+  });
+  return latest;
 }
 
 function getNextAutoBackupDateStr() {
@@ -2574,41 +2589,108 @@ function isWeeklyBackupDue() {
   if (!isCloudConfigured() || !cloudCfg.weeklyBackup) return false;
   if (!cloudCfg.lastWeeklyBackupAt) return true;
   const cycleDays = getBackupCycleDays();
-  // diffDaysFromToday 以本地 00:00 為基準；當今天 >= 上次日期 A + X 天（即 diff <= -X）視為已到 A+X 日 00:00
+  // 以日期 00:00 為基準：當現在日期 >= 最新自動備份檔日期 A + X 天（即 diff <= -X）視為已到期
   const diff = diffDaysFromToday(cloudCfg.lastWeeklyBackupAt);
   return diff === null || diff <= -cycleDays;
 }
 
-async function maybeRunWeeklyCloudBackup() {
-  if (!isWeeklyBackupDue()) return false;
-  const res = await cloudSnapshotBackup('weekly', { silent: true });
-  if (res && res.ok) {
-    showToast(`☁ 已自動完成定期雲端備份（${getBackupCycleLabel()}｜${todayStr()}）`);
-    return true;
+function formatNextAutoBackupHtml() {
+  if (!cloudCfg.weeklyBackup) return '';
+  if (autoBackupInFlight) return '下次備份：<b>已到期（自動備份中…）</b>';
+  const nextStr = getNextAutoBackupDateStr();
+  if (!nextStr) return isCloudConfigured() ? '下次備份：<b>尚無自動備份檔</b>' : '';
+  // 內部嚴格以 YYYY-MM-DD 00:00 為基準判斷，但畫面僅顯示日期
+  const dueNow = isWeeklyBackupDue();
+  return dueNow
+    ? `下次備份：<b>${esc(nextStr)}</b><span class="text-[var(--warning)] font-semibold">（已到期）</span>`
+    : `下次備份：<b>${esc(nextStr)}</b>`;
+}
+
+function refreshOpenCloudModalBackupStatus() {
+  const lastEl = document.getElementById('c-last-backup-val');
+  if (lastEl) lastEl.textContent = cloudCfg.lastWeeklyBackupAt || '尚未建立';
+  const nextEl = document.getElementById('c-next-backup-note');
+  if (nextEl) {
+    const html = formatNextAutoBackupHtml();
+    if (cloudCfg.weeklyBackup && html) {
+      nextEl.innerHTML = html;
+      nextEl.classList.remove('hidden');
+    } else {
+      nextEl.classList.add('hidden');
+    }
   }
-  return false;
+}
+
+async function syncLatestAutoBackupDateFromCloud() {
+  if (!isCloudConfigured()) return { ok: false, skipped: true };
+  try {
+    const res = await cloudRequest({ action: 'listBackups' });
+    if (!res || !res.ok) return { ok: false, error: res?.error || 'listBackups failed' };
+    const latest = extractLatestAutoBackupDate(res.backups);
+    if (cloudCfg.lastWeeklyBackupAt !== latest) {
+      cloudCfg.lastWeeklyBackupAt = latest;
+      saveCloudCfg();
+    }
+    refreshOpenCloudModalBackupStatus();
+    return { ok: true, latest };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'error' };
+  }
+}
+
+async function maybeRunWeeklyCloudBackup({ refreshRemote = false } = {}) {
+  if (!isCloudConfigured() || !cloudCfg.weeklyBackup) return false;
+  if (autoBackupInFlight) return false;
+  if (refreshRemote) {
+    await syncLatestAutoBackupDateFromCloud();
+  }
+  if (!isWeeklyBackupDue()) {
+    refreshOpenCloudModalBackupStatus();
+    return false;
+  }
+  autoBackupInFlight = true;
+  refreshOpenCloudModalBackupStatus();
+  try {
+    const res = await cloudSnapshotBackup('weekly', { silent: true });
+    if (res && res.ok) {
+      showToast(`☁ 已自動完成定期雲端備份（${getBackupCycleLabel()}｜${todayStr()}）`);
+      return true;
+    }
+    showToast(`自動備份失敗：${res?.error || '請檢查網路或 GAS 設定'}`);
+    return false;
+  } finally {
+    autoBackupInFlight = false;
+    refreshOpenCloudModalBackupStatus();
+  }
 }
 
 async function cloudStartupCheck() {
-  if (!isCloudConfigured() || !cloudCfg.autoSync) return;
-  if (cloudCfg.pendingSync) {
-    await cloudPush({ silent: true });
-    return;
-  }
-  try {
-    const meta = await cloudRequest({ action: 'meta' });
-    if (!meta.ok) return;
-    const localRev = Number(db?.meta?.updatedAtMs) || 0;
-    const cloudRev = Number(meta.rev) || 0;
-    if (!meta.empty && cloudRev > localRev && cloudRev > (cloudCfg.lastCloudRev || 0)) {
-      await cloudPull({ silent: true });
-      showToast('☁ 已自動同步其他裝置的最新雲端資料');
+  if (!isCloudConfigured()) return;
+  if (cloudCfg.autoSync) {
+    if (cloudCfg.pendingSync) {
+      await cloudPush({ silent: true });
     } else {
-      cloudState.status = 'synced';
-      updateSaveStatusUI();
-      await maybeRunWeeklyCloudBackup();
+      try {
+        const meta = await cloudRequest({ action: 'meta' });
+        if (meta.ok) {
+          const localRev = Number(db?.meta?.updatedAtMs) || 0;
+          const cloudRev = Number(meta.rev) || 0;
+          if (!meta.empty && cloudRev > localRev && cloudRev > (cloudCfg.lastCloudRev || 0)) {
+            await cloudPull({ silent: true });
+            showToast('☁ 已自動同步其他裝置的最新雲端資料');
+          } else {
+            cloudState.status = 'synced';
+            updateSaveStatusUI();
+          }
+        }
+      } catch (_) {}
     }
-  } catch (_) {}
+  }
+  if (cloudCfg.weeklyBackup) {
+    await maybeRunWeeklyCloudBackup({ refreshRemote: true });
+  } else {
+    await syncLatestAutoBackupDateFromCloud();
+  }
 }
 
 function scheduleAutoCloudPush() {
@@ -3862,9 +3944,9 @@ function openDataModal() {
         <div class="text-xs text-[var(--muted-foreground)] space-y-0.5">
           <div class="flex flex-wrap gap-x-3 gap-y-0.5">
             <span>上次同步：<b>${esc(cloudCfg.lastCloudSyncAt || '尚未同步')}</b></span>
-            <span>上次備份：<b>${esc(cloudCfg.lastWeeklyBackupAt || '尚未建立')}</b></span>
+            <span>上次備份：<b id="c-last-backup-val">${esc(cloudCfg.lastWeeklyBackupAt || '尚未建立')}</b></span>
           </div>
-          <div id="c-next-backup-note" class="${cloudCfg.weeklyBackup && nextBackupDate ? '' : 'hidden'}">下次備份：<b>${esc(nextBackupDate)} 00:00</b></div>
+          <div id="c-next-backup-note" class="${cloudCfg.weeklyBackup && formatNextAutoBackupHtml() ? '' : 'hidden'}">${formatNextAutoBackupHtml()}</div>
         </div>
 
         <div class="grid grid-cols-2 gap-1.5">
@@ -3952,15 +4034,7 @@ function openDataModal() {
     const enabled = weeklyEl.checked;
     if (cycleGroupEl) cycleGroupEl.classList.toggle('opacity-45', !enabled);
     cycleRadios.forEach((r) => { r.disabled = !enabled; });
-    if (nextBackupNoteEl) {
-      const nextStr = getNextAutoBackupDateStr();
-      if (enabled && nextStr) {
-        nextBackupNoteEl.innerHTML = `下次備份：<b>${esc(nextStr)} 00:00</b>`;
-        nextBackupNoteEl.classList.remove('hidden');
-      } else {
-        nextBackupNoteEl.classList.add('hidden');
-      }
-    }
+    refreshOpenCloudModalBackupStatus();
   };
 
   const syncCfgFromInputs = () => {
@@ -3977,6 +4051,9 @@ function openDataModal() {
   weeklyEl.onchange = () => {
     syncCfgFromInputs();
     refreshCycleUI();
+    if (cloudCfg.weeklyBackup && isCloudConfigured()) {
+      maybeRunWeeklyCloudBackup({ refreshRemote: true });
+    }
   };
   autoEl.onchange = () => {
     syncCfgFromInputs();
@@ -3985,8 +4062,19 @@ function openDataModal() {
     r.onchange = () => {
       syncCfgFromInputs();
       refreshCycleUI();
+      if (cloudCfg.weeklyBackup && isCloudConfigured()) {
+        maybeRunWeeklyCloudBackup({ refreshRemote: true });
+      }
     };
   });
+
+  if (configured) {
+    if (cloudCfg.weeklyBackup) {
+      maybeRunWeeklyCloudBackup({ refreshRemote: true });
+    } else {
+      syncLatestAutoBackupDateFromCloud();
+    }
+  }
 
   document.getElementById('m-close').onclick = closeModal;
   document.getElementById('btn-sync-gcal-all').onclick = async () => {
@@ -4059,6 +4147,11 @@ function openDataModal() {
           : '｜⚠ 請複製 v1.1.6 GAS 腳本並「管理部署作業 → 建立新版本」以啟用「CRM 待辦」副行事曆同步';
         testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft font-semibold';
         testMsgEl.textContent = `✓ 連線成功！資料夾「${res.folderName || 'C.C.LIN_房仲作業系統備份'}」${res.hasLive ? '已有雲端資料庫' : '尚未建立雲端檔'}${driveStatus}${snapStatus}${calStatus}。`;
+        if (cloudCfg.weeklyBackup) {
+          maybeRunWeeklyCloudBackup({ refreshRemote: true });
+        } else {
+          syncLatestAutoBackupDateFromCloud();
+        }
       } else {
         testMsgEl.className = 'text-xs p-2.5 rounded-xl tint-error border border-error-soft';
         testMsgEl.textContent = `連線失敗：${res.error || '未知錯誤'}`;
