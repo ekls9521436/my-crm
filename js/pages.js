@@ -678,6 +678,7 @@ const marketSandbox = {
   data: null,
   compsCache: {}, // V1.0.5 按行政區按需載入之精簡可比成交檔快取：{ [distKey]: { status, data } }
   parkingAdjust: { enabled: false, priceWan: '', ping: '' }, // 唯讀車位拆算試算（不寫回 db）
+  valuationExpanded: false, // 參考定價建議（市場比較法）預設縮列，點開才顯示
   scope: 'taipei', // 'taipei' | 'ntpc' | 'national'（頁籤順序：台北｜新北｜全國）
   selectedTaipeiDist: '中山區', // '台北全區' | 台北 12 區
   selectedNtpcDist: '新北全區', // '新北全區' | 新北 29 區
@@ -2522,16 +2523,14 @@ function renderMarketValuationPanel(val, opts = {}) {
     </div>
   ` : '';
 
-  return `
-    <div class="p-3.5 rounded-2xl border border-primary-soft bg-[var(--card)] space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-1.5">
-        <div class="flex items-center gap-1.5 flex-wrap">
-          <span class="text-xs font-extrabold text-[var(--primary)]">⚖ 市場比較法行情評估</span>
-          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${tierTone}">${esc(val.tierLabel)}</span>
-        </div>
-        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${confTone}">可信度：${esc(val.confidence)}</span>
-      </div>
+  const isCollapsible = isInternal;
+  const isOpen = !isCollapsible || Boolean(marketSandbox.valuationExpanded);
+  const collapsedPreview = t
+    ? `合理值 ${t.fairLow.toLocaleString()}～${t.fairHigh.toLocaleString()} 萬`
+    : `中位 ${val.centerUnit.toFixed(1)} 萬/坪`;
 
+  const bodyHtml = `
+    <div class="${isCollapsible ? 'pt-3 border-t border-[var(--card-border)] ' : ''}space-y-3">
       ${t ? `
         <div class="p-3 rounded-xl tint-success border border-primary-soft flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -2584,6 +2583,38 @@ function renderMarketValuationPanel(val, opts = {}) {
       ${parkingControlHtml}
       ${compsTableHtml}
       ${bottomPriceNoteHtml}
+    </div>
+  `;
+
+  if (isCollapsible) {
+    return `
+      <div class="p-3.5 rounded-2xl border border-primary-soft bg-[var(--card)] ${isOpen ? 'space-y-3' : ''}">
+        <button type="button" data-act="toggle-market-valuation" class="w-full text-left flex flex-wrap items-center justify-between gap-1.5 cursor-pointer select-none">
+          <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+            <span class="text-xs font-extrabold text-[var(--primary)]">⚖ 參考定價建議（市場比較法）</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${tierTone}">${esc(val.tierLabel)}</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${confTone}">可信度：${esc(val.confidence)}</span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0 text-[11px] font-semibold">
+            ${!isOpen ? `<span class="text-[var(--foreground)] tabular-nums">${esc(collapsedPreview)}</span>` : ''}
+            <span class="text-[var(--primary)] whitespace-nowrap">${isOpen ? '收合 ▴' : '展開 ▾'}</span>
+          </div>
+        </button>
+        ${isOpen ? bodyHtml : ''}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="p-3.5 rounded-2xl border border-primary-soft bg-[var(--card)] space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-1.5">
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span class="text-xs font-extrabold text-[var(--primary)]">⚖ 參考定價建議（市場比較法）</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${tierTone}">${esc(val.tierLabel)}</span>
+        </div>
+        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${confTone}">可信度：${esc(val.confidence)}</span>
+      </div>
+      ${bodyHtml}
     </div>
   `;
 }
@@ -3055,7 +3086,10 @@ function renderMarketCalculatorBody(engineReady) {
       resultHtml = `
         <div class="pt-1 space-y-2.5">
           <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs flex flex-wrap gap-x-3 gap-y-1 text-[var(--muted-foreground)]">
-            <span class="font-bold text-[var(--primary)] w-full sm:w-auto">📌 ${esc(chosen.title)}</span>
+            <button type="button" data-act="market-open-prop-detail" data-ref="${esc(chosen.ref)}" class="font-bold text-[var(--primary)] hover:underline underline-offset-2 inline-flex items-center gap-1 text-left w-full sm:w-auto cursor-pointer" title="${chosen.group === 'listing' ? '點擊前往銷售庫存該筆物件詳情' : '點擊前往開發追蹤該筆物件詳情'}">
+              <span>📌 ${esc(chosen.title)}</span>
+              <span class="text-[11px] font-semibold opacity-75">↗</span>
+            </button>
             <span>來源：<b class="text-[var(--foreground)]">${esc(chosen.sourceLabel)}</b></span>
             <span>區域：<b class="text-[var(--foreground)]">${esc(`${chosen.city}${chosen.district}` || '未填')}</b></span>
             ${commName ? `<span>社區：<b class="text-[var(--foreground)]">${esc(commName)}</b></span>` : ''}
@@ -7855,6 +7889,13 @@ function bindEvents() {
     el.onchange = syncVal;
   });
   const bindMarketParkingSplitControls = () => {
+    document.querySelectorAll('[data-act="toggle-market-valuation"]').forEach((tBtn) => {
+      tBtn.onclick = () => {
+        captureMarketListScroll();
+        marketSandbox.valuationExpanded = !marketSandbox.valuationExpanded;
+        render();
+      };
+    });
     const chkParkSplit = document.getElementById('chk-market-park-split');
     if (chkParkSplit) {
       chkParkSplit.onchange = () => {
@@ -7928,6 +7969,25 @@ function bindEvents() {
       else if (a === 'dev-sub') { ui.devSub = btn.dataset.sub; ui.mobileDetailOpen = false; render(); if (ui.devSub === 'market' && marketSandbox.status === 'idle') loadMarketSummary(false); }
       else if (a === 'market-reload') { captureMarketListScroll(); loadMarketSummary(true); }
       else if (a === 'open-market-share') { openMarketShareModal(); }
+      else if (a === 'toggle-market-valuation') { captureMarketListScroll(); marketSandbox.valuationExpanded = !marketSandbox.valuationExpanded; render(); }
+      else if (a === 'market-open-prop-detail') {
+        const ref = String(btn.dataset.ref || '');
+        if (ref.startsWith('listing:')) {
+          const lId = ref.slice(8);
+          ui.tab = 'sales';
+          ui.salesSub = 'listing';
+          ui.selectedListingId = lId;
+          ui.mobileDetailOpen = true;
+          render();
+        } else if (ref.startsWith('dev:')) {
+          const dId = ref.slice(4);
+          ui.tab = 'dev';
+          ui.devSub = 'devCase';
+          ui.selectedDevId = dId;
+          ui.mobileDetailOpen = true;
+          render();
+        }
+      }
       else if (a === 'market-scope') { captureMarketListScroll(); marketSandbox.scope = btn.dataset.scope; syncAnalysisDistrictFromDashboard(); render(); }
       else if (a === 'market-jump-area') {
         captureMarketListScroll();
