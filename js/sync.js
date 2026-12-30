@@ -3152,11 +3152,16 @@ function isExternalBuyerDemand(demand) {
 }
 
 function sortByLatest(arr, dir = 'desc') {
-  return [...(arr || [])].sort((a, b) => {
-    const ta = String(a?.updatedAt || a?.createdAt || '');
-    const tb = String(b?.updatedAt || b?.createdAt || '');
-    return dir === 'asc' ? ta.localeCompare(tb) : tb.localeCompare(ta);
-  });
+  return [...(arr || [])]
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const ta = String(a.item?.updatedAt || a.item?.createdAt || a.item?.contractStart || '');
+      const tb = String(b.item?.updatedAt || b.item?.createdAt || b.item?.contractStart || '');
+      const cmp = dir === 'asc' ? ta.localeCompare(tb) : tb.localeCompare(ta);
+      if (cmp !== 0) return cmp;
+      return dir === 'asc' ? (a.idx - b.idx) : (b.idx - a.idx);
+    })
+    .map((x) => x.item);
 }
 
 function getMatchRole(listing, demand) {
