@@ -70,7 +70,8 @@ function resolveLinkedRefDisplay(ref) {
     const l = getListing(ref.id);
     if (!l) return null;
     const h = getHouse(l.houseId);
-    return { type: 'listing', id: l.id, code: l.code || '', label: `${l.code ? `@${l.code} ` : ''}${l.source}案・${h?.title || l.id}`, icon: '📄', act: 'jump-entity' };
+    const lTitle = typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(l, h) : (h?.title || l.id);
+    return { type: 'listing', id: l.id, code: l.code || '', label: `${l.code ? `@${l.code} ` : ''}${l.source}案・${lTitle}`, icon: '📄', act: 'jump-entity' };
   }
   if (ref.type === 'scoutMission') {
     return { type: 'scoutMission', id: ref.id, code: ref.id, label: `@${ref.id}`, icon: '📸', act: 'jump-scout' };
@@ -79,6 +80,14 @@ function resolveLinkedRefDisplay(ref) {
 }
 
 function renderActivityTimeline(refType, refId, houseId) {
+  // v2.0.0：同屋多件（聯盟重複接案）時，銷售單 03｜歷史不混入「另一筆銷售單」的系統／總表同步紀錄
+  const isOtherListingSystemLog = (l) => Boolean(
+    refType === 'listing'
+    && l.listingId
+    && l.listingId !== refId
+    && (l.isSystem === true || (typeof isNonPersonalMasterSyncLog === 'function' && isNonPersonalMasterSyncLog(l)))
+  );
+
   const matchesLinkedRef = (l) => {
     if (!Array.isArray(l.linkedRefs) || !l.linkedRefs.length) return false;
     return l.linkedRefs.some((r) => {
@@ -94,6 +103,7 @@ function renderActivityTimeline(refType, refId, houseId) {
   };
 
   const matchedLogs = (db.activityLogs || []).filter((l) => {
+    if (isOtherListingSystemLog(l)) return false;
     if (matchesLinkedRef(l)) return true;
     if (refType === 'contact') {
       return (l.contactIds || []).includes(refId) || (l.refType === 'contact' && l.refId === refId);
@@ -349,7 +359,7 @@ function renderActivityTimeline(refType, refId, houseId) {
                 ${item.viewerLabel ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full tint-warning font-semibold">📝 對象：${esc(item.viewerLabel)}</span>` : ''}
                 ${linkedComm ? `<button type="button" data-act="jump-entity" data-type="community" data-id="${linkedComm.id}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] font-semibold hover:border-[var(--primary)] hover:text-[var(--primary)]">🏢 ${linkedComm.code ? `@${esc(linkedComm.code)} ` : ''}${esc(linkedComm.title)}</button>` : ''}
                 ${linkedHouse ? `<button type="button" data-act="jump-entity" data-type="house" data-id="${linkedHouse.id}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] font-semibold hover:border-[var(--primary)] hover:text-[var(--primary)]">🏠 ${houseCode ? `@${esc(houseCode)} ` : ''}${esc(getHouseDisplayTitle(linkedHouse))}</button>` : ''}
-                ${linkedListing ? `<button type="button" data-act="jump-entity" data-type="listing" data-id="${linkedListing.id}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--primary)] font-semibold hover:border-[var(--primary)]">📄 ${linkedListing.code ? `@${esc(linkedListing.code)} ` : ''}${esc(linkedListing.source)}案・${esc(linkedListingHouse?.title || linkedListing.id)} (${linkedListing.priceAsk}萬)</button>` : ''}
+                ${linkedListing ? `<button type="button" data-act="jump-entity" data-type="listing" data-id="${linkedListing.id}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--primary)] font-semibold hover:border-[var(--primary)]">📄 ${linkedListing.code ? `@${esc(linkedListing.code)} ` : ''}${esc(linkedListing.source)}案・${esc(typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(linkedListing, linkedListingHouse) : (linkedListingHouse?.title || linkedListing.id))} (${linkedListing.priceAsk}萬)</button>` : ''}
                 ${scoutMid ? `<button type="button" data-act="jump-scout" data-mid="${esc(scoutMid)}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--card)] border border-primary-soft text-[var(--primary)] font-semibold hover:bg-[var(--primary-light)]">📸 @${esc(scoutMid)} →</button>` : ''}
                 ${extraAtChips.map((chip) => chip.act === 'jump-scout'
                   ? `<button type="button" data-act="jump-scout" data-mid="${esc(chip.id)}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--card)] border border-primary-soft text-[var(--primary)] font-semibold hover:bg-[var(--primary-light)]">${chip.icon} ${esc(chip.label)}</button>`
@@ -366,94 +376,299 @@ function renderActivityTimeline(refType, refId, houseId) {
   `;
 }
 
-function buildUnifiedAtPickerItems(excludeKeys = []) {
+// v2.0.0：4 分頁 @ 跨表選擇資料（人員 / 單位 / 物件 / 其他），物件分頁優先排序「個人案與開發單」在前
+function buildTabbedAtPickerItems(excludeKeys = []) {
   const ex = new Set(excludeKeys);
-  const items = [];
-  (db.contacts || []).forEach((c) => {
-    const key = `contact:${c.id}`;
-    if (ex.has(key)) return;
-    items.push({
-      id: key,
-      title: `👤 ${c.code ? `@${c.code} ` : ''}${c.name}${c.alias ? `（${c.alias}）` : ''}`,
-      sub: '人員表 (C)',
-      searchFields: [c.code, `@${c.code || ''}`, c.name, c.alias, ...(c.phones || []).map((p) => p.raw)],
-      roles: [],
-    });
-  });
+  const buckets = { person: [], unit: [], property: [], other: [] };
+
+  // 1. 人員：C 人脈 ＋ 緊跟在該買方底下的 C-A/B/C 購屋需求
+  const demandsByBuyer = new Map();
+  const orphanDemands = [];
   (db.buyerDemands || []).forEach((dm) => {
+    if (dm.buyerContactId && getContact(dm.buyerContactId)) {
+      if (!demandsByBuyer.has(dm.buyerContactId)) demandsByBuyer.set(dm.buyerContactId, []);
+      demandsByBuyer.get(dm.buyerContactId).push(dm);
+    } else {
+      orphanDemands.push(dm);
+    }
+  });
+  const pushDemandItem = (dm, buyer) => {
     const key = `demand:${dm.id}`;
     if (ex.has(key)) return;
-    const b = getContact(dm.buyerContactId);
-    items.push({
+    buckets.person.push({
       id: key,
-      title: `🎯 ${dm.code ? `@${dm.code} ` : ''}${b?.name || '買方'}（${dm.budgetMax || 0}萬）`,
-      sub: `購屋需求 (${(dm.prefDistricts || []).join('/') || '不限'})`,
-      searchFields: [dm.code, `@${dm.code || ''}`, b?.code, b?.name, ...(dm.prefDistricts || []), dm.mustHave],
-      roles: [],
+      type: 'demand',
+      refId: dm.id,
+      title: `🎯 ${dm.code ? `@${dm.code} ` : ''}${buyer?.name || '買方'}（${dm.budgetMax || 0}萬）`,
+      sub: `購屋需求 · ${(dm.prefDistricts || []).join('/') || '不限區'}`,
+      searchFields: [dm.code, `@${dm.code || ''}`, buyer?.code, buyer?.name, buyer?.alias, ...(dm.prefDistricts || []), dm.mustHave, ...(dm.prefTypes || [])],
     });
+  };
+  (db.contacts || []).forEach((c) => {
+    const key = `contact:${c.id}`;
+    if (!ex.has(key)) {
+      const roles = typeof getEffectiveContactRoles === 'function' ? getEffectiveContactRoles(c) : [];
+      const phone = (c.phones || []).find((p) => p.raw)?.raw || '';
+      buckets.person.push({
+        id: key,
+        type: 'contact',
+        refId: c.id,
+        title: `👤 ${c.code ? `@${c.code} ` : ''}${c.name}${c.alias ? `（${c.alias}）` : ''}`,
+        sub: [roles.join('、') || '人脈', phone].filter(Boolean).join(' · '),
+        searchFields: [c.code, `@${c.code || ''}`, c.name, c.alias, ...(c.phones || []).map((p) => p.raw), c.lineId, ...roles],
+      });
+    }
+    (demandsByBuyer.get(c.id) || []).forEach((dm) => pushDemandItem(dm, c));
   });
+  orphanDemands.forEach((dm) => pushDemandItem(dm, null));
+
+  // 2. 單位：U 社區／鄰里／商圈
   (db.communities || []).forEach((cm) => {
     const key = `community:${cm.id}`;
     if (ex.has(key)) return;
-    items.push({
+    buckets.unit.push({
       id: key,
+      type: 'community',
+      refId: cm.id,
       title: `🏢 ${cm.code ? `@${cm.code} ` : ''}${cm.title}`,
-      sub: `單位表 (U) · ${cm.district || ''}`,
-      searchFields: [cm.code, `@${cm.code || ''}`, cm.title, cm.district, cm.addressRange],
-      roles: [],
+      sub: [cm.entityType || '社區', cm.district, cm.status].filter(Boolean).join(' · '),
+      searchFields: [cm.code, `@${cm.code || ''}`, cm.title, cm.entityType, cm.district, cm.addressRange, ...(Array.isArray(cm.addressRanges) ? cm.addressRanges : []), ...(cm.aliases || [])],
     });
   });
-  (db.houses || []).forEach((h) => {
-    const key = `house:${h.id}`;
-    if (ex.has(key)) return;
-    const hc = typeof getHouseDisplayCode === 'function' ? getHouseDisplayCode(h) : (h.code || '');
-    items.push({
-      id: key,
-      title: `🏠 ${hc ? `@${hc} ` : ''}${getHouseDisplayTitle(h)}`,
-      sub: `物件表 (A) · ${h.district || ''}${h.addressRaw || ''}`,
-      searchFields: [h.code, h.tempCode, `@${hc}`, h.title, h.district, h.addressRaw, h.buildingRegNo],
-      roles: [],
-    });
-  });
-  (db.devCases || []).forEach((dv) => {
-    const key = `devCase:${dv.id}`;
-    if (ex.has(key)) return;
-    const h = getHouse(dv.houseId);
-    items.push({
-      id: key,
-      title: `🧭 ${dv.code ? `@${dv.code} ` : ''}${getHouseDisplayTitle(h)}`,
-      sub: `開發單 (AT) · ${dv.status || ''}`,
-      searchFields: [dv.code, `@${dv.code || ''}`, h?.title, h?.addressRaw, dv.ownerName],
-      roles: [],
-    });
-  });
+
+  // 3. 物件：優先排「個人銷售單 S → 開發單 AT → 公司／配案銷售單 S → 純房屋主檔 A」
+  const personalListings = [];
+  const otherListings = [];
   (db.listings || []).forEach((l) => {
     const key = `listing:${l.id}`;
     if (ex.has(key)) return;
     const h = getHouse(l.houseId);
-    items.push({
+    const lTitle = typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(l, h) : getHouseDisplayTitle(h);
+    const item = {
       id: key,
-      title: `📄 ${l.code ? `@${l.code} ` : ''}${l.source}案・${getHouseDisplayTitle(h)} (${l.priceAsk}萬)`,
-      sub: `銷售單 (S) · ${l.status || ''}`,
-      searchFields: [l.code, `@${l.code || ''}`, h?.title, h?.addressRaw, l.source, l.externalRef],
-      roles: [],
+      type: 'listing',
+      refId: l.id,
+      title: `📄 ${l.code ? `@${l.code} ` : ''}[${l.source}案] ${lTitle} (${l.priceAsk || 0}萬)`,
+      sub: [l.status, h?.district, h?.addressRaw, l.externalRef].filter(Boolean).join(' · '),
+      searchFields: [l.code, `@${l.code || ''}`, l.title, lTitle, l.source, l.status, l.externalRef, h?.code, h?.title, h?.district, h?.addressRaw, h?.buildingType, h?.parkingType],
+    };
+    if (l.source === '個人') personalListings.push(item);
+    else otherListings.push(item);
+  });
+
+  const devItems = [];
+  (db.devCases || []).forEach((dv) => {
+    const key = `devCase:${dv.id}`;
+    if (ex.has(key)) return;
+    const h = getHouse(dv.houseId);
+    devItems.push({
+      id: key,
+      type: 'devCase',
+      refId: dv.id,
+      title: `🧭 ${dv.code ? `@${dv.code} ` : ''}[開發] ${getHouseDisplayTitle(h)}`,
+      sub: [dv.status, dv.grade ? `${dv.grade}級` : '', h?.district, h?.addressRaw].filter(Boolean).join(' · '),
+      searchFields: [dv.code, `@${dv.code || ''}`, dv.status, dv.ownerName, h?.code, h?.tempCode, h?.title, h?.district, h?.addressRaw, h?.buildingType],
     });
   });
+
+  const houseItems = [];
+  (db.houses || []).forEach((h) => {
+    const key = `house:${h.id}`;
+    if (ex.has(key)) return;
+    const hc = typeof getHouseDisplayCode === 'function' ? getHouseDisplayCode(h) : (h.code || '');
+    houseItems.push({
+      id: key,
+      type: 'house',
+      refId: h.id,
+      title: `🏠 ${hc ? `@${hc} ` : ''}[物件] ${getHouseDisplayTitle(h)}`,
+      sub: [h.district, h.addressRaw, h.buildingType].filter(Boolean).join(' · '),
+      searchFields: [h.code, h.tempCode, `@${hc}`, h.title, h.district, h.addressRaw, h.buildingRegNo, h.buildingType, h.parkingType],
+    });
+  });
+
+  buckets.property = [...personalListings, ...devItems, ...otherListings, ...houseItems];
+
+  // 4. 其他：M 外勤隨手拍任務組（及未來擴充對象）
   if (typeof scoutState !== 'undefined' && Array.isArray(scoutState.missions)) {
     scoutState.missions.forEach((m) => {
       const mId = m.missionId || m.id;
       const key = `scoutMission:${mId}`;
       if (ex.has(key)) return;
-      items.push({
+      buckets.other.push({
         id: key,
+        type: 'scoutMission',
+        refId: mId,
         title: `📸 @${mId} ${m.title || ''}`,
-        sub: `掃街單 (M) · ${m.type || ''}`,
-        searchFields: [mId, `@${mId}`, m.title, m.primaryLocation, m.brand, m.phone],
-        roles: [],
+        sub: [m.type, m.primaryLocation, m.date].filter(Boolean).join(' · '),
+        searchFields: [mId, `@${mId}`, m.title, m.primaryLocation, m.brand, m.phone, m.type],
       });
     });
   }
-  return items;
+
+  return buckets;
+}
+
+function buildUnifiedAtPickerItems(excludeKeys = []) {
+  const b = buildTabbedAtPickerItems(excludeKeys);
+  return [...b.person, ...b.unit, ...b.property, ...b.other];
+}
+
+// v2.0.0：精簡 4 分頁 @ 單一選擇器（點擊項目直接加入上方已選標籤，不佔高度）
+function mountTabbedAtPicker({
+  containerId,
+  getRefs,
+  setRefs,
+  initialTab = 'person',
+  onChange = null,
+}) {
+  const wrap = document.getElementById(containerId);
+  if (!wrap) return { rerender: () => {} };
+
+  const TAB_DEFS = [
+    { key: 'person', label: '人員' },
+    { key: 'unit', label: '單位' },
+    { key: 'property', label: '物件' },
+    { key: 'other', label: '其他' },
+  ];
+  let activeTab = TAB_DEFS.some((t) => t.key === initialTab) ? initialTab : 'person';
+  let query = '';
+  const uid = `${containerId}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const renderPicker = (focusSearch = false) => {
+    const refs = dedupLinkedRefs(getRefs());
+    const exKeys = refs.map((r) => `${r.type}:${r.id}`);
+    const buckets = buildTabbedAtPickerItems(exKeys);
+    const activeItems = buckets[activeTab] || [];
+    const filtered = activeItems.filter((it) => matchMultiKeywords(it.searchFields || [it.title, it.sub], query));
+    const shown = filtered.slice(0, 24);
+
+    // 若搜尋有輸入但當前分頁無結果，提示其他分頁命中筆數並提供一鍵切換
+    let otherHitsHtml = '';
+    if (query.trim() && filtered.length === 0) {
+      const otherHits = TAB_DEFS
+        .filter((t) => t.key !== activeTab)
+        .map((t) => ({
+          ...t,
+          cnt: (buckets[t.key] || []).filter((it) => matchMultiKeywords(it.searchFields || [it.title, it.sub], query)).length,
+        }))
+        .filter((x) => x.cnt > 0);
+      if (otherHits.length) {
+        otherHitsHtml = `
+          <div class="px-2.5 py-2 text-[11px] text-[var(--muted-foreground)] flex flex-wrap items-center gap-1.5">
+            <span>此分頁無符合，其他分頁有：</span>
+            ${otherHits.map((h) => `<button type="button" data-at-jump-tab="${h.key}" class="px-2 py-0.5 rounded-full tint-primary font-bold">${h.label} (${h.cnt})</button>`).join('')}
+          </div>
+        `;
+      }
+    }
+
+    wrap.innerHTML = `
+      <div class="space-y-2 p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)]">
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-xs font-bold text-[var(--primary)]">@ 關聯對象（點選即加入）</div>
+          <span class="text-[11px] text-[var(--muted-foreground)]">已選 ${refs.length}</span>
+        </div>
+
+        <div class="flex flex-wrap gap-1.5 min-h-[24px]">
+          ${refs.length === 0
+            ? `<span class="text-[11px] text-[var(--muted-foreground)]">尚未標記對象，請於下方分頁搜尋並點選加入。</span>`
+            : refs.map((ref, idx) => {
+                const disp = resolveLinkedRefDisplay(ref);
+                const lbl = disp ? `${disp.icon} ${disp.label}` : `@${ref.type}:${ref.id}`;
+                return `
+                  <span class="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full bg-[var(--card)] border border-primary-soft text-[11px] text-[var(--primary)] font-semibold">
+                    <span class="truncate max-w-[200px]">${esc(lbl)}</span>
+                    <button type="button" data-at-rm="${idx}" class="w-4 h-4 rounded-full hover:bg-[var(--error)] hover:text-white text-[var(--error)] font-bold inline-flex items-center justify-center transition">×</button>
+                  </span>
+                `;
+              }).join('')}
+        </div>
+
+        <div class="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-[var(--card)] border border-[var(--border)]">
+          ${TAB_DEFS.map((t) => {
+            const cnt = (buckets[t.key] || []).length;
+            const active = activeTab === t.key;
+            return `<button type="button" data-at-tab="${t.key}" class="py-1 px-1.5 rounded-md text-[11px] font-bold transition whitespace-nowrap ${active ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'}">${t.label} <span class="opacity-80">(${cnt})</span></button>`;
+          }).join('')}
+        </div>
+
+        <div class="relative">
+          <input type="text" id="${uid}-q" value="${esc(query)}" placeholder="搜尋編號或名稱（空白且 +或 -排除）..." class="!py-1.5 !text-xs ${query ? '!pr-7' : ''}" autocomplete="off" />
+          ${query ? `<button type="button" id="${uid}-clr" class="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] font-bold">✕</button>` : ''}
+        </div>
+
+        <div class="max-h-36 overflow-y-auto rounded-lg border border-[var(--card-border)] bg-[var(--card)] divide-y divide-[var(--card-border)]">
+          ${shown.length === 0
+            ? (otherHitsHtml || `<div class="p-2.5 text-[11px] text-center text-[var(--muted-foreground)]">查無符合項目</div>`)
+            : shown.map((it) => `
+                <button type="button" data-at-pick="${esc(it.id)}" class="w-full text-left px-2.5 py-1.5 hover:bg-[var(--primary-light)] transition flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold truncate">${esc(it.title)}</div>
+                    ${it.sub ? `<div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(it.sub)}</div>` : ''}
+                  </div>
+                  <span class="text-[11px] font-bold text-[var(--primary)] shrink-0">＋</span>
+                </button>
+              `).join('')
+          }
+          ${filtered.length > 24 ? `<div class="px-2.5 py-1 text-[10px] text-center text-[var(--muted-foreground)] bg-[var(--background)]">僅顯示前 24 筆（共 ${filtered.length} 筆），請輸入關鍵字縮小範圍</div>` : ''}
+        </div>
+      </div>
+    `;
+
+    wrap.querySelectorAll('[data-at-rm]').forEach((b) => {
+      b.onclick = () => {
+        const next = dedupLinkedRefs(getRefs());
+        next.splice(Number(b.dataset.atRm), 1);
+        setRefs(next);
+        if (typeof onChange === 'function') onChange(next);
+        renderPicker(false);
+      };
+    });
+
+    wrap.querySelectorAll('[data-at-tab], [data-at-jump-tab]').forEach((b) => {
+      b.onclick = () => {
+        activeTab = b.dataset.atTab || b.dataset.atJumpTab;
+        renderPicker(true);
+      };
+    });
+
+    wrap.querySelectorAll('[data-at-pick]').forEach((b) => {
+      b.onclick = () => {
+        const parsed = parseLinkedRefKey(b.dataset.atPick);
+        if (!parsed) return;
+        const next = dedupLinkedRefs([...getRefs(), parsed]);
+        setRefs(next);
+        if (typeof onChange === 'function') onChange(next);
+        renderPicker(false);
+      };
+    });
+
+    const qInput = document.getElementById(`${uid}-q`);
+    if (qInput) {
+      qInput.oninput = (e) => {
+        query = e.target.value;
+        const pos = e.target.selectionStart;
+        renderPicker(false);
+        const again = document.getElementById(`${uid}-q`);
+        if (again) {
+          again.focus();
+          try { again.setSelectionRange(pos, pos); } catch (_) {}
+        }
+      };
+      if (focusSearch) qInput.focus();
+    }
+
+    const clrBtn = document.getElementById(`${uid}-clr`);
+    if (clrBtn) {
+      clrBtn.onclick = () => {
+        query = '';
+        renderPicker(true);
+      };
+    }
+  };
+
+  renderPicker(false);
+  return { rerender: () => renderPicker(false) };
 }
 
 function buildHousePickerItems(excludeIds = []) {
@@ -510,11 +725,12 @@ function buildListingPickerItems(excludeIds = []) {
     .filter((l) => !ex.has(l.id))
     .map((l) => {
       const h = getHouse(l.houseId);
+      const lTitle = typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(l, h) : getHouseDisplayTitle(h);
       return {
         id: l.id,
-        title: `${l.code ? `[${l.code}] ` : ''}${l.source}案・${getHouseDisplayTitle(h)} (${l.priceAsk}萬)`,
+        title: `${l.code ? `[${l.code}] ` : ''}${l.source}案・${lTitle} (${l.priceAsk}萬)`,
         sub: [l.status, l.contractType, h?.district, h?.addressRaw].filter(Boolean).join(' · '),
-        searchFields: [l.code, l.source, l.status, l.contractType, l.externalRef, h?.code, h?.title, h?.city, h?.district, h?.addressRaw, h?.buildingRegNo],
+        searchFields: [l.code, l.title, lTitle, l.source, l.status, l.contractType, l.externalRef, h?.code, h?.title, h?.city, h?.district, h?.addressRaw, h?.buildingRegNo],
         roles: [],
       };
     });
@@ -668,25 +884,78 @@ function dedupLinkedRefs(refs = []) {
   return out;
 }
 
-function openQuickLogModal(preType, preId) {
-  const preContactId = preType === 'contact'
-    ? preId
-    : (preType === 'demand' ? (getDemand(preId)?.buyerContactId || '') : '');
-  const preListingId = preType === 'listing' ? preId : '';
-  const preHouseId = preType === 'house'
-    ? preId
-    : (preType === 'listing'
-      ? (getListing(preId)?.houseId || '')
-      : (preType === 'devCase' ? (getDevCase(preId)?.houseId || '') : ''));
-  const preCommId = preType === 'community'
-    ? preId
-    : (preHouseId ? (getHouse(preHouseId)?.communityId || '') : '');
-  const preScoutMid = preType === 'scoutMission' ? preId : '';
+function deriveLogForeignKeysFromLinkedRefs(refs = [], preferredRefType = '', preferredRefId = '') {
+  const allLinkedRefs = dedupLinkedRefs(refs);
+  const contactIdSet = new Set();
+  let commId = '';
+  let houseId = '';
+  let listingId = '';
+  let devCaseId = '';
+  let scoutMissionId = '';
 
+  allLinkedRefs.forEach((r) => {
+    if (r.type === 'contact') contactIdSet.add(r.id);
+    else if (r.type === 'demand') {
+      const dm = getDemand(r.id);
+      if (dm?.buyerContactId) contactIdSet.add(dm.buyerContactId);
+    } else if (r.type === 'community' && !commId) commId = r.id;
+    else if (r.type === 'house' && !houseId) houseId = r.id;
+    else if (r.type === 'devCase') {
+      if (!devCaseId) devCaseId = r.id;
+      if (!houseId) houseId = getDevCase(r.id)?.houseId || '';
+    } else if (r.type === 'listing') {
+      if (!listingId) listingId = r.id;
+      if (!houseId) houseId = getListing(r.id)?.houseId || '';
+    } else if (r.type === 'scoutMission' && !scoutMissionId) scoutMissionId = r.id;
+  });
+
+  if (listingId && !houseId) houseId = getListing(listingId)?.houseId || '';
+  if (devCaseId && !houseId) houseId = getDevCase(devCaseId)?.houseId || '';
+  if (houseId && !commId) commId = getHouse(houseId)?.communityId || '';
+
+  const contactIds = [...contactIdSet];
+  let refType = preferredRefType || '';
+  let refId = preferredRefId || '';
+  const stillValid = Boolean(refType && refId && (
+    allLinkedRefs.some((r) => r.type === refType && r.id === refId)
+    || (refType === 'contact' && contactIds.includes(refId))
+    || (refType === 'community' && commId === refId)
+    || (refType === 'listing' && listingId === refId)
+    || (refType === 'house' && houseId === refId)
+    || (refType === 'scoutMission' && scoutMissionId === refId)
+  ));
+
+  if (!stillValid) {
+    if (listingId) { refType = 'listing'; refId = listingId; }
+    else if (devCaseId) { refType = 'devCase'; refId = devCaseId; }
+    else if (contactIds.length) { refType = 'contact'; refId = contactIds[0]; }
+    else if (commId) { refType = 'community'; refId = commId; }
+    else if (houseId) { refType = 'house'; refId = houseId; }
+    else if (scoutMissionId) { refType = 'scoutMission'; refId = scoutMissionId; }
+    else { refType = ''; refId = ''; }
+  }
+
+  return {
+    contactIds,
+    communityId: commId,
+    houseId,
+    listingId,
+    scoutMissionId,
+    linkedRefs: allLinkedRefs,
+    refType,
+    refId,
+  };
+}
+
+function openQuickLogModal(preType, preId) {
   let draftLinkedRefs = [];
-  if (preType === 'demand' && preId) draftLinkedRefs.push({ type: 'demand', id: preId });
-  if (preType === 'devCase' && preId) draftLinkedRefs.push({ type: 'devCase', id: preId });
-  if (preType === 'scoutMission' && preId) draftLinkedRefs.push({ type: 'scoutMission', id: preId });
+  if (preType && preId) {
+    if (['contact', 'demand', 'community', 'house', 'devCase', 'listing', 'scoutMission'].includes(preType)) {
+      draftLinkedRefs.push({ type: preType, id: preId });
+    }
+  }
+  draftLinkedRefs = dedupLinkedRefs(draftLinkedRefs);
+  const initialTab = (preType === 'contact' || preType === 'demand') ? 'property' : 'person';
 
   openModal(`
     <form id="f-qlog" class="space-y-3">
@@ -696,38 +965,10 @@ function openQuickLogModal(preType, preId) {
         <label class="text-xs space-y-1 block"><span>互動類別</span><select id="ql-type">${LOG_TYPES.map((t) => `<option ${preType === 'scoutMission' && t === '現場判斷' ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         <label class="text-xs space-y-1 block"><span>方向</span><select id="ql-dir"><option>主動聯繫</option><option>客戶主動來電／來訊</option><option ${preType === 'scoutMission' ? 'selected' : ''}>內部紀錄</option></select></label>
       </div>
-      <div class="space-y-2 p-3 rounded-xl bg-[var(--background)] border border-[var(--border)]">
-        <div class="text-xs font-bold text-[var(--primary)]">@ 跨表多對象串接（單一紀錄・自動投影至所有標記頁）</div>
-        <div id="ql-at-chips" class="flex flex-wrap gap-1.5"></div>
-        <div class="flex items-start gap-1.5">
-          <div id="ql-at-picker" class="flex-1 min-w-0"></div>
-          <button type="button" id="ql-at-add" class="px-2.5 py-2 rounded-lg text-xs font-bold tint-primary shrink-0 whitespace-nowrap">＋ @串接</button>
-        </div>
-        <details class="pt-1 border-t border-[var(--border)]">
-          <summary class="text-[11px] font-semibold text-[var(--muted-foreground)] cursor-pointer select-none">展開指定主關聯欄位（人物／單位／物件／銷售單）</summary>
-          <div class="mt-2 space-y-2">
-            <div class="space-y-1">
-              <span class="text-xs font-semibold text-[var(--foreground)] block">👤 關聯人員 (C)</span>
-              <div id="ql-contact-picker"></div>
-            </div>
-            <div class="space-y-1">
-              <span class="text-xs font-semibold text-[var(--foreground)] block">🏢 關聯單位 (U)</span>
-              <div id="ql-comm-picker"></div>
-            </div>
-            <div class="space-y-1">
-              <span class="text-xs font-semibold text-[var(--foreground)] block">🏠 關聯物件 (A / AT)</span>
-              <div id="ql-house-picker"></div>
-            </div>
-            <div class="space-y-1">
-              <span class="text-xs font-semibold text-[var(--foreground)] block">📄 關聯銷售單 (S・選取時自動帶入對應物件)</span>
-              <div id="ql-listing-picker"></div>
-            </div>
-          </div>
-        </details>
-      </div>
+      <div id="ql-at-picker-wrap"></div>
       <label class="text-xs space-y-1 block">
-        <span>看房／往來對象姓名或線索（選填）</span>
-        <input id="ql-viewer" type="text" placeholder="例：王先生／住南京東路（尚未建檔時先記線索，事後可編輯補綁客戶）" />
+        <span>往來對象線索（選填・尚未建檔時先記線索）</span>
+        <input id="ql-viewer" type="text" placeholder="例：王先生／住南京東路（事後可編輯補綁人員）" />
       </label>
       <label class="text-xs space-y-1 block"><span>事件／互動內容</span><textarea id="ql-note" rows="3" required></textarea></label>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -739,130 +980,16 @@ function openQuickLogModal(preType, preId) {
   `);
   document.getElementById('m-close').onclick = closeModal;
 
-  let atPicker = null;
-  const renderAtSection = () => {
-    const chipsBox = document.getElementById('ql-at-chips');
-    if (chipsBox) {
-      if (!draftLinkedRefs.length) {
-        chipsBox.innerHTML = `<span class="text-[11px] text-[var(--muted-foreground)]">可搜尋並 @ 串接多個對象（支援 C001、C001-A、U001、A001、AT001、S001、M001）。</span>`;
-      } else {
-        chipsBox.innerHTML = draftLinkedRefs.map((ref, idx) => {
-          const disp = resolveLinkedRefDisplay(ref);
-          const lbl = disp ? `${disp.icon} ${disp.label}` : `@${ref.type}:${ref.id}`;
-          return `
-            <span class="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full bg-[var(--card)] border border-primary-soft text-[11px] text-[var(--primary)] font-semibold">
-              <span>${esc(lbl)}</span>
-              <button type="button" data-ql-rm-at="${idx}" class="w-4 h-4 rounded-full hover:bg-[var(--error)] hover:text-white text-[var(--error)] font-bold inline-flex items-center justify-center transition">×</button>
-            </span>
-          `;
-        }).join('');
-        chipsBox.querySelectorAll('[data-ql-rm-at]').forEach((b) => {
-          b.onclick = () => {
-            draftLinkedRefs.splice(Number(b.dataset.qlRmAt), 1);
-            renderAtSection();
-          };
-        });
-      }
-    }
-    const exKeys = draftLinkedRefs.map((r) => `${r.type}:${r.id}`);
-    atPicker = mountSearchablePicker({
-      containerId: 'ql-at-picker',
-      hiddenInputId: 'ql-at-val',
-      items: buildUnifiedAtPickerItems(exKeys),
-      placeholder: '輸入編號或名稱搜尋 @C001 / @C001-A / @U001 / @A001 / @AT001 / @S001 / @M001...',
-      emptyText: '查無可串接對象',
-    });
-  };
-  renderAtSection();
-
-  document.getElementById('ql-at-add').onclick = () => {
-    const val = atPicker?.getValue() || document.getElementById('ql-at-val')?.value || '';
-    const parsed = parseLinkedRefKey(val);
-    if (!parsed) { showToast('請先搜尋並點選要 @ 串接的對象'); return; }
-    draftLinkedRefs = dedupLinkedRefs([...draftLinkedRefs, parsed]);
-    renderAtSection();
-  };
-
-  const contactPicker = mountSearchablePicker({
-    containerId: 'ql-contact-picker',
-    hiddenInputId: 'ql-contact',
-    items: buildContactPickerItems(),
-    initialId: preContactId,
-    placeholder: '搜尋編號、姓名、電話、LINE、身份...',
-    emptyText: '查無符合聯絡人',
-  });
-  const commPicker = mountSearchablePicker({
-    containerId: 'ql-comm-picker',
-    hiddenInputId: 'ql-comm',
-    items: buildCommunityPickerItems(),
-    initialId: preCommId,
-    placeholder: '搜尋編號、社區、鄰里、商圈單位...',
-    emptyText: '查無符合社區／單位',
-  });
-  const housePicker = mountSearchablePicker({
-    containerId: 'ql-house-picker',
-    hiddenInputId: 'ql-house',
-    items: buildHousePickerItems(),
-    initialId: preHouseId,
-    placeholder: '搜尋編號、案名、縣市／行政區、門牌、建號...',
-    emptyText: '查無符合房屋',
-  });
-  const listingPicker = mountSearchablePicker({
-    containerId: 'ql-listing-picker',
-    hiddenInputId: 'ql-listing',
-    items: buildListingPickerItems(),
-    initialId: preListingId,
-    placeholder: '搜尋編號、在售庫存案名、案編、來源...',
-    emptyText: '查無符合銷售單',
+  mountTabbedAtPicker({
+    containerId: 'ql-at-picker-wrap',
+    getRefs: () => draftLinkedRefs,
+    setRefs: (next) => { draftLinkedRefs = dedupLinkedRefs(next); },
+    initialTab,
   });
 
   document.getElementById('f-qlog').onsubmit = (e) => {
     e.preventDefault();
-    const pendingAt = parseLinkedRefKey(atPicker?.getValue() || document.getElementById('ql-at-val')?.value || '');
-    const allLinkedRefs = dedupLinkedRefs(pendingAt ? [...draftLinkedRefs, pendingAt] : draftLinkedRefs);
-
-    const cid = contactPicker.getValue() || document.getElementById('ql-contact').value;
-    let commId = commPicker.getValue() || document.getElementById('ql-comm').value;
-    let lid = listingPicker.getValue() || document.getElementById('ql-listing').value;
-    let hid = housePicker.getValue() || document.getElementById('ql-house').value;
-    let scoutMid = preScoutMid;
-
-    // Mirror @ linkedRefs into primary FK fields so every view & stat stays synchronized
-    const contactIdSet = new Set(cid ? [cid] : []);
-    allLinkedRefs.forEach((r) => {
-      if (r.type === 'contact') contactIdSet.add(r.id);
-      else if (r.type === 'demand') {
-        const dm = getDemand(r.id);
-        if (dm?.buyerContactId) contactIdSet.add(dm.buyerContactId);
-      } else if (r.type === 'community' && !commId) commId = r.id;
-      else if (r.type === 'house' && !hid) hid = r.id;
-      else if (r.type === 'devCase' && !hid) {
-        const dv = getDevCase(r.id);
-        if (dv?.houseId) hid = dv.houseId;
-      } else if (r.type === 'listing' && !lid) lid = r.id;
-      else if (r.type === 'scoutMission' && !scoutMid) scoutMid = r.id;
-    });
-
-    if (lid && !hid) hid = getListing(lid)?.houseId || '';
-    if (hid && !commId) commId = getHouse(hid)?.communityId || '';
-
-    const contactIds = [...contactIdSet];
-    let finalRefType = preType || '';
-    let finalRefId = preId || '';
-    const refCleared = (
-      (finalRefType === 'community' && !commId)
-      || (finalRefType === 'listing' && !lid)
-      || (finalRefType === 'contact' && !contactIds.includes(finalRefId))
-      || (finalRefType === 'house' && !hid)
-    );
-    if (!finalRefType || !finalRefId || refCleared) {
-      if (lid) { finalRefType = 'listing'; finalRefId = lid; }
-      else if (contactIds.length) { finalRefType = 'contact'; finalRefId = contactIds[0]; }
-      else if (commId) { finalRefType = 'community'; finalRefId = commId; }
-      else if (hid) { finalRefType = 'house'; finalRefId = hid; }
-      else if (scoutMid) { finalRefType = 'scoutMission'; finalRefId = scoutMid; }
-      else { finalRefType = ''; finalRefId = ''; }
-    }
+    const derived = deriveLogForeignKeysFromLinkedRefs(draftLinkedRefs, preType || '', preId || '');
     const viewerLabel = document.getElementById('ql-viewer').value.trim();
     const note = document.getElementById('ql-note').value.trim();
     const logDate = document.getElementById('ql-date').value || todayStr();
@@ -874,21 +1001,21 @@ function openQuickLogModal(preType, preId) {
       direction: document.getElementById('ql-dir').value,
       viewerLabel,
       note,
-      contactIds,
-      houseId: hid,
-      communityId: commId,
-      listingId: lid,
-      scoutMissionId: scoutMid || '',
-      linkedRefs: allLinkedRefs,
-      refType: finalRefType,
-      refId: finalRefId,
+      contactIds: derived.contactIds,
+      houseId: derived.houseId,
+      communityId: derived.communityId,
+      listingId: derived.listingId,
+      scoutMissionId: derived.scoutMissionId,
+      linkedRefs: derived.linkedRefs,
+      refType: derived.refType,
+      refId: derived.refId,
       isSystem: false,
       createdAt: nowIso(),
     });
     const remDate = document.getElementById('ql-rem-date').value;
     const remTime = normalizeDueTime(document.getElementById('ql-rem-time')?.value);
     if (remDate) {
-      const newRem = { id: genId('R'), sourceType: preType || (contactIds[0] ? 'contact' : 'standalone'), sourceId: preId || contactIds[0] || '', kind: 'manual', dedupKey: `manual:${logId}`, title: note.slice(0, 32), dueDate: remDate, dueTime: remTime, gcalEventId: '', contactIds, isContractObligation: false, status: 'open', snoozeCount: 0, originLogId: logId, completedAt: null, createdAt: nowIso(), updatedAt: nowIso() };
+      const newRem = { id: genId('R'), sourceType: derived.refType || (derived.contactIds[0] ? 'contact' : 'standalone'), sourceId: derived.refId || derived.contactIds[0] || '', kind: 'manual', dedupKey: `manual:${logId}`, title: note.slice(0, 32), dueDate: remDate, dueTime: remTime, gcalEventId: '', contactIds: derived.contactIds, isContractObligation: false, status: 'open', snoozeCount: 0, originLogId: logId, completedAt: null, createdAt: nowIso(), updatedAt: nowIso() };
       db.reminders.push(newRem);
       syncReminderToCalendar('upsert', newRem);
     }
@@ -908,15 +1035,33 @@ function openAttachContactToLogModal(logId) {
   let draftDir = log.direction || '主動聯繫';
   let draftViewer = log.viewerLabel || '';
   let draftNote = log.note || '';
-  let draftContactIds = [...log.contactIds];
-  let draftHouseId = log.houseId || '';
-  let draftCommId = log.communityId || (log.refType === 'community' ? log.refId : '');
-  let draftListingId = log.listingId || (log.refType === 'listing' ? log.refId : '');
-  let draftLinkedRefs = dedupLinkedRefs(log.linkedRefs || []);
+
+  // Seed unified @ chips from existing linkedRefs + primary FKs (avoid redundant house/community chips when already implied by listing/house)
+  const seedRefs = [...(Array.isArray(log.linkedRefs) ? log.linkedRefs : [])];
+  (log.contactIds || []).forEach((cid) => { if (cid) seedRefs.push({ type: 'contact', id: cid }); });
+  const initListingId = log.listingId || (log.refType === 'listing' ? log.refId : '');
+  const initDevCaseId = log.refType === 'devCase' ? log.refId : '';
+  const initScoutMid = log.scoutMissionId || (log.refType === 'scoutMission' ? log.refId : '');
+  if (initListingId) seedRefs.push({ type: 'listing', id: initListingId });
+  if (initDevCaseId) seedRefs.push({ type: 'devCase', id: initDevCaseId });
+  if (initScoutMid) seedRefs.push({ type: 'scoutMission', id: initScoutMid });
+  const impliedHouseId = initListingId
+    ? (getListing(initListingId)?.houseId || '')
+    : (initDevCaseId ? (getDevCase(initDevCaseId)?.houseId || '') : '');
+  if (log.houseId && log.houseId !== impliedHouseId) {
+    seedRefs.push({ type: 'house', id: log.houseId });
+  }
+  const effectiveHouseId = log.houseId || impliedHouseId;
+  const impliedCommId = effectiveHouseId ? (getHouse(effectiveHouseId)?.communityId || '') : '';
+  const initCommId = log.communityId || (log.refType === 'community' ? log.refId : '');
+  if (initCommId && (log.refType === 'community' || initCommId !== impliedCommId)) {
+    seedRefs.push({ type: 'community', id: initCommId });
+  }
+
+  let draftLinkedRefs = dedupLinkedRefs(seedRefs);
   let confirmDelete = false;
 
   const renderEditModal = () => {
-    const boundContacts = draftContactIds.map((cid) => getContact(cid)).filter(Boolean);
     openModal(`
       <div class="space-y-3">
         <div class="flex items-center justify-between gap-2">
@@ -947,65 +1092,7 @@ function openAttachContactToLogModal(logId) {
               <input id="el-viewer" type="text" value="${esc(draftViewer)}" placeholder="例：王先生／未建檔線索" />
             </label>
 
-            <!-- @ 跨表多對象串接區 -->
-            <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2.5 text-xs">
-              <div class="font-bold text-[var(--primary)]">@ 跨表多對象串接（C / C-A / U / A / AT / S / M）</div>
-              ${draftLinkedRefs.length === 0
-                ? `<div class="text-[11px] text-[var(--muted-foreground)]">尚未加入額外 @ 串接標籤，可在下方搜尋加入。</div>`
-                : `<div class="flex flex-wrap gap-1.5">
-                    ${draftLinkedRefs.map((ref, idx) => {
-                      const disp = resolveLinkedRefDisplay(ref);
-                      const lbl = disp ? `${disp.icon} ${disp.label}` : `@${ref.type}:${ref.id}`;
-                      return `
-                        <span class="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 rounded-full bg-[var(--card)] border border-primary-soft text-[var(--primary)] font-semibold">
-                          <span>${esc(lbl)}</span>
-                          <button type="button" data-el-rm-at="${idx}" class="w-5 h-5 rounded-full hover:bg-[var(--error)] hover:text-white text-[var(--error)] font-bold inline-flex items-center justify-center transition">×</button>
-                        </span>
-                      `;
-                    }).join('')}
-                  </div>`}
-              <div class="flex items-start gap-1.5">
-                <div id="el-at-picker" class="flex-1 min-w-0"></div>
-                <button type="button" id="el-at-add-btn" class="px-2.5 py-2 rounded-lg text-xs font-bold tint-primary shrink-0 whitespace-nowrap">＋ @加入</button>
-              </div>
-
-              <!-- 1. 人員 -->
-              <div class="space-y-1.5 pt-2 border-t border-[var(--border)]">
-                <div class="font-semibold text-[var(--foreground)]">👤 關聯人員 (C・點 × 移除，下方搜尋可補加)</div>
-                ${boundContacts.length === 0
-                  ? `<div class="text-[11px] text-[var(--muted-foreground)]">尚未綁定人員。</div>`
-                  : `<div class="flex flex-wrap gap-1.5">
-                      ${boundContacts.map((c) => `
-                        <span class="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 rounded-full bg-[var(--card)] border border-primary-soft text-[var(--primary)] font-semibold">
-                          <span>👤 ${c.code ? `@${esc(c.code)} ` : ''}${esc(c.name)}</span>
-                          <button type="button" data-alc-rm="${c.id}" class="w-5 h-5 rounded-full hover:bg-[var(--error)] hover:text-white text-[var(--error)] font-bold inline-flex items-center justify-center transition" title="移除「${esc(c.name)}」">×</button>
-                        </span>
-                      `).join('')}
-                    </div>`}
-                <div class="flex items-start gap-1.5">
-                  <div id="alc-contact-picker" class="flex-1 min-w-0"></div>
-                  <button type="button" id="alc-add-contact-btn" class="px-2.5 py-2 rounded-lg text-xs font-bold tint-primary shrink-0 whitespace-nowrap">＋ 加入</button>
-                </div>
-              </div>
-
-              <!-- 2. 單位 -->
-              <div class="space-y-1">
-                <div class="font-semibold text-[var(--foreground)]">🏢 關聯單位 (U)</div>
-                <div id="el-comm-picker"></div>
-              </div>
-
-              <!-- 3. 物件 -->
-              <div class="space-y-1">
-                <div class="font-semibold text-[var(--foreground)]">🏠 關聯物件 (A / AT)</div>
-                <div id="el-house-picker"></div>
-              </div>
-
-              <!-- 4. 銷售單 -->
-              <div class="space-y-1">
-                <div class="font-semibold text-[var(--foreground)]">📄 關聯銷售單 (S・綁定時會自動帶入所屬物件)</div>
-                <div id="el-listing-picker"></div>
-              </div>
-            </div>
+            <div id="el-at-picker-wrap"></div>
 
             <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
               <button type="button" id="el-del-btn" class="px-3 py-2 rounded-xl text-xs font-bold ${confirmDelete ? 'bg-[var(--error)] text-white' : 'btn-danger-outline'}">${confirmDelete ? '⚠ 再點一次確認刪除' : '🗑 刪除紀錄'}</button>
@@ -1056,12 +1143,6 @@ function openAttachContactToLogModal(logId) {
       if (nEl) draftNote = nEl.value;
       const vEl = document.getElementById('el-viewer');
       if (vEl) draftViewer = vEl.value;
-      const hEl = document.getElementById('el-house');
-      if (hEl) draftHouseId = hEl.value;
-      const cEl = document.getElementById('el-comm');
-      if (cEl) draftCommId = cEl.value;
-      const lEl = document.getElementById('el-listing');
-      if (lEl) draftListingId = lEl.value;
     };
 
     document.getElementById('alc-tab-edit').onclick = () => { if (tabMode !== 'edit') { tabMode = 'edit'; renderEditModal(); } };
@@ -1069,76 +1150,12 @@ function openAttachContactToLogModal(logId) {
 
     if (tabMode === 'edit') {
       document.getElementById('el-cancel').onclick = closeModal;
-      document.querySelectorAll('[data-el-rm-at]').forEach((rmBtn) => {
-        rmBtn.onclick = () => {
-          syncDraftFromInputs();
-          draftLinkedRefs.splice(Number(rmBtn.dataset.elRmAt), 1);
-          renderEditModal();
-        };
+      mountTabbedAtPicker({
+        containerId: 'el-at-picker-wrap',
+        getRefs: () => draftLinkedRefs,
+        setRefs: (next) => { draftLinkedRefs = dedupLinkedRefs(next); },
+        initialTab: 'person',
       });
-      document.querySelectorAll('[data-alc-rm]').forEach((rmBtn) => {
-        rmBtn.onclick = () => {
-          syncDraftFromInputs();
-          const rmId = rmBtn.dataset.alcRm;
-          draftContactIds = draftContactIds.filter((x) => x !== rmId);
-          renderEditModal();
-        };
-      });
-
-      const elAtPicker = mountSearchablePicker({
-        containerId: 'el-at-picker',
-        hiddenInputId: 'el-at-val',
-        items: buildUnifiedAtPickerItems(draftLinkedRefs.map((r) => `${r.type}:${r.id}`)),
-        placeholder: '搜尋 @C001 / @C001-A / @U001 / @A001 / @AT001 / @S001 / @M001...',
-        emptyText: '查無可串接對象',
-      });
-      const contactPicker = mountSearchablePicker({
-        containerId: 'alc-contact-picker',
-        hiddenInputId: 'alc-cid',
-        items: buildContactPickerItems(draftContactIds),
-        placeholder: '搜尋人員編號或姓名加入關聯...',
-        emptyText: '查無可加入人員',
-      });
-      const commPicker = mountSearchablePicker({
-        containerId: 'el-comm-picker',
-        hiddenInputId: 'el-comm',
-        items: buildCommunityPickerItems(),
-        initialId: draftCommId,
-        placeholder: '搜尋編號、社區、鄰里、單位...',
-        emptyText: '查無符合社區／單位',
-      });
-      const housePicker = mountSearchablePicker({
-        containerId: 'el-house-picker',
-        hiddenInputId: 'el-house',
-        items: buildHousePickerItems(),
-        initialId: draftHouseId,
-        placeholder: '搜尋編號、案名、區域、門牌、建號...',
-        emptyText: '查無符合房屋',
-      });
-      const listingPicker = mountSearchablePicker({
-        containerId: 'el-listing-picker',
-        hiddenInputId: 'el-listing',
-        items: buildListingPickerItems(),
-        initialId: draftListingId,
-        placeholder: '搜尋銷售單編號、案名...',
-        emptyText: '查無符合銷售單',
-      });
-
-      document.getElementById('el-at-add-btn').onclick = () => {
-        syncDraftFromInputs();
-        const parsed = parseLinkedRefKey(elAtPicker.getValue() || document.getElementById('el-at-val')?.value || '');
-        if (!parsed) { showToast('請先搜尋並點選要 @ 串接的對象'); return; }
-        draftLinkedRefs = dedupLinkedRefs([...draftLinkedRefs, parsed]);
-        renderEditModal();
-      };
-
-      document.getElementById('alc-add-contact-btn').onclick = () => {
-        syncDraftFromInputs();
-        const cid = contactPicker.getValue() || document.getElementById('alc-cid').value;
-        if (!cid) { showToast('請先搜尋並點選要加入的人員'); return; }
-        if (!draftContactIds.includes(cid)) draftContactIds.push(cid);
-        renderEditModal();
-      };
 
       document.getElementById('el-del-btn').onclick = () => {
         if (!confirmDelete) {
@@ -1156,52 +1173,21 @@ function openAttachContactToLogModal(logId) {
       document.getElementById('f-edit-log').onsubmit = (e) => {
         e.preventDefault();
         syncDraftFromInputs();
-        const pendingAt = parseLinkedRefKey(elAtPicker.getValue() || document.getElementById('el-at-val')?.value || '');
-        const finalLinkedRefs = dedupLinkedRefs(pendingAt ? [...draftLinkedRefs, pendingAt] : draftLinkedRefs);
-        let pickedComm = commPicker.getValue() || document.getElementById('el-comm').value;
-        let pickedListing = listingPicker.getValue() || document.getElementById('el-listing').value;
-        let pickedHouse = housePicker.getValue() || document.getElementById('el-house').value;
-        const prevHouse = log.houseId || '';
-        const cidSet = new Set(draftContactIds);
-        finalLinkedRefs.forEach((r) => {
-          if (r.type === 'contact') cidSet.add(r.id);
-          else if (r.type === 'community' && !pickedComm) pickedComm = r.id;
-          else if (r.type === 'house' && !pickedHouse) pickedHouse = r.id;
-          else if (r.type === 'devCase' && !pickedHouse) {
-            const dv = getDevCase(r.id);
-            if (dv?.houseId) pickedHouse = dv.houseId;
-          } else if (r.type === 'listing' && !pickedListing) pickedListing = r.id;
-          else if (r.type === 'scoutMission' && !log.scoutMissionId) log.scoutMissionId = r.id;
-        });
-        if (pickedListing && !pickedHouse) {
-          pickedHouse = getListing(pickedListing)?.houseId || '';
-        }
-        if (pickedHouse && pickedHouse !== prevHouse && !pickedComm) {
-          pickedComm = getHouse(pickedHouse)?.communityId || '';
-        }
+        const derived = deriveLogForeignKeysFromLinkedRefs(draftLinkedRefs, log.refType || '', log.refId || '');
         log.date = draftDate || todayStr();
         log.type = draftType || LOG_TYPES[0];
         log.direction = draftDir || '主動聯繫';
         log.viewerLabel = String(draftViewer || '').trim();
         log.note = String(draftNote || '').trim();
-        log.contactIds = [...cidSet];
-        log.houseId = pickedHouse;
-        log.communityId = pickedComm;
-        log.listingId = pickedListing;
-        log.linkedRefs = finalLinkedRefs;
+        log.contactIds = derived.contactIds;
+        log.houseId = derived.houseId;
+        log.communityId = derived.communityId;
+        log.listingId = derived.listingId;
+        log.scoutMissionId = derived.scoutMissionId;
+        log.linkedRefs = derived.linkedRefs;
+        log.refType = derived.refType;
+        log.refId = derived.refId;
         log.updatedAt = nowIso();
-        const invalidRef = !log.refType || !log.refId
-          || (log.refType === 'community' && pickedComm !== log.refId)
-          || (log.refType === 'listing' && pickedListing !== log.refId)
-          || (log.refType === 'house' && pickedHouse !== log.refId)
-          || (log.refType === 'contact' && !log.contactIds.includes(log.refId));
-        if (invalidRef && log.refType !== 'scoutMission') {
-          if (pickedListing) { log.refType = 'listing'; log.refId = pickedListing; }
-          else if (log.contactIds.length) { log.refType = 'contact'; log.refId = log.contactIds[0]; }
-          else if (pickedComm) { log.refType = 'community'; log.refId = pickedComm; }
-          else if (pickedHouse) { log.refType = 'house'; log.refId = pickedHouse; }
-          else { log.refType = ''; log.refId = ''; }
-        }
         closeModal();
         persist('已儲存歷史紀錄修改');
         render();
@@ -1261,7 +1247,8 @@ function openAttachContactToLogModal(logId) {
           archivedAt: null,
         });
         if (!log.contactIds.includes(cid)) log.contactIds.push(cid);
-        if (!draftContactIds.includes(cid)) draftContactIds.push(cid);
+        log.linkedRefs = dedupLinkedRefs([...(Array.isArray(log.linkedRefs) ? log.linkedRefs : []), { type: 'contact', id: cid }]);
+        draftLinkedRefs = dedupLinkedRefs([...draftLinkedRefs, { type: 'contact', id: cid }]);
         closeModal();
         persist(`已建立「${name}」並加入本筆歷史紀錄`);
         render();

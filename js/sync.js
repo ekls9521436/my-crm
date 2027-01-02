@@ -3224,7 +3224,10 @@ const getListing = (id) => byId(db.listings, id);
 const getDemand = (id) => byId(db.buyerDemands, id);
 const getDevCase = (id) => byId(db.devCases, id);
 
-// Multi-keyword AND matcher (whitespace-separated terms, 臺->台 normalized, case-insensitive)
+// Multi-keyword boolean matcher:
+// - 空白 = AND（且）、+ = OR（或）、開頭 - = NOT（排除），例：中山+松山 3房 -電梯
+// - 保留中間連字號（C001-A、0912-345-678）與開頭 + 電話（+886）為一般比對
+// - 臺->台 normalized, case-insensitive
 function matchMultiKeywords(fields, rawQuery) {
   const normalizedQuery = String(rawQuery || '').trim().replace(/臺/g, '台').toLowerCase();
   if (!normalizedQuery) return true;
@@ -3235,7 +3238,32 @@ function matchMultiKeywords(fields, rawQuery) {
     .map((v) => String(v || '').replace(/臺/g, '台').toLowerCase())
     .filter(Boolean);
   if (!haystacks.length) return false;
-  return terms.every((term) => haystacks.some((h) => h.includes(term)));
+  const hasMatch = (sub) => haystacks.some((h) => h.includes(sub));
+  return terms.every((term) => {
+    if (term.startsWith('-') && term.length > 1) {
+      const negBody = term.slice(1);
+      const negParts = negBody.startsWith('+')
+        ? [negBody]
+        : negBody.split('+').filter(Boolean);
+      if (!negParts.length) return true;
+      return !negParts.some((p) => hasMatch(p));
+    }
+    if (term.includes('+') && !term.startsWith('+')) {
+      const orParts = term.split('+').filter(Boolean);
+      if (!orParts.length) return true;
+      return orParts.some((p) => hasMatch(p));
+    }
+    return hasMatch(term);
+  });
+}
+
+// v2.0.0：銷售單獨立行銷案名優先（避免聯盟同屋重複接案互相覆蓋共享房屋案名），空白時自然退回房屋主檔案名
+function getListingDisplayTitle(listing, house) {
+  const lTitle = cleanPlaceholder(listing?.title);
+  if (lTitle) return lTitle;
+  const h = house || (listing?.houseId ? getHouse(listing.houseId) : null);
+  if (typeof getHouseDisplayTitle === 'function') return getHouseDisplayTitle(h) || '';
+  return cleanPlaceholder(h?.title) || cleanPlaceholder(h?.addressRaw) || h?.id || listing?.id || '';
 }
 
 function matchesParkingFilter(parkingType, filterVal) {
@@ -4398,6 +4426,21 @@ function auditCrossTableIntegrity(targetDb) {
   };
 }
 
+// v2.0.0：一鍵清理歷史總表同步「案名」互蓋系統紀錄（僅清理 isSystem === true 之系統案名套用紀錄，絕不動人工紀錄與調價紀錄）
+function cleanDuplicateMasterTitleLogs(targetDb = db) {
+  const logs = Array.isArray(targetDb?.activityLogs) ? targetDb.activityLogs : [];
+  const before = logs.length;
+  const isMasterTitleSysLog = (l) => Boolean(
+    l && l.isSystem === true && /^📥?\s*總表同步確認套用「案名」/.test(String(l.note || '').trim())
+  );
+  const kept = logs.filter((l) => !isMasterTitleSysLog(l));
+  const removed = before - kept.length;
+  if (removed > 0 && targetDb) {
+    targetDb.activityLogs = kept;
+  }
+  return { removed, remaining: kept.length };
+}
+
 function openDataCalibrationModal() {
   openModal(`
     <div class="space-y-3.5">
@@ -4428,14 +4471,19 @@ function openDataCalibrationModal() {
           <div class="text-[11px] text-[var(--muted-foreground)]">保留第 1 筆原 ID、重編第 2 筆起重複／空白 ID（不盲目改寫他表關聯）</div>
         </button>
 
+        <button type="button" id="dc-clean-title-logs" class="w-full text-left p-3 rounded-xl border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] transition space-y-0.5">
+          <div class="text-xs font-bold text-[var(--foreground)]">🧹 清理歷史重複案名同步紀錄</div>
+          <div class="text-[11px] text-[var(--muted-foreground)]">清除舊版聯盟同屋多件產生的「總表同步確認套用『案名』」系統紀錄（完全保留人工互動與調價紀錄）</div>
+        </button>
+
         <button type="button" id="dc-audit-links" class="w-full text-left p-3 rounded-xl border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] transition space-y-0.5">
           <div class="text-xs font-bold text-[var(--foreground)]">🔗 跨表關聯完整性檢查（只讀診斷）</div>
           <div class="text-[11px] text-[var(--muted-foreground)]">檢查房屋、屋主、社區、委託、開發、買方需求、配對、提醒與活動紀錄之 ID 對應是否斷裂</div>
         </button>
 
         <button type="button" id="dc-run-all" class="w-full text-left p-3 rounded-xl btn-primary space-y-0.5">
-          <div class="text-xs font-bold">⚡ 全部執行（依序完成四項校正與健檢）</div>
-          <div class="text-[11px] opacity-90">依序：1. 修復重複 ID → 2. 校正個人案 → 3. 社區誤綁校對 → 4. 跨表關聯健檢</div>
+          <div class="text-xs font-bold">⚡ 全部執行（依序完成五項校正與健檢）</div>
+          <div class="text-[11px] opacity-90">依序：1. 修復重複 ID → 2. 校正個人案 → 3. 社區誤綁校對 → 4. 清理重複案名同步紀錄 → 5. 跨表關聯健檢</div>
         </button>
 
         <div class="pt-1.5 border-t border-[var(--card-border)]">
@@ -4532,6 +4580,20 @@ function openDataCalibrationModal() {
     }
   };
 
+  document.getElementById('dc-clean-title-logs').onclick = () => {
+    const r = cleanDuplicateMasterTitleLogs(db);
+    resEl.classList.remove('hidden');
+    if (r.removed > 0) {
+      resEl.className = 'text-xs p-3 rounded-xl tint-success border border-primary-soft font-semibold space-y-1';
+      resEl.textContent = `✓ 已清理 ${r.removed} 筆歷史重複案名同步系統紀錄（已完整保留所有人工互動與調價紀錄），並已存檔。`;
+      persist(`🧹 已清理 ${r.removed} 筆重複案名同步紀錄`);
+      render();
+    } else {
+      resEl.className = 'text-xs p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]';
+      resEl.textContent = '✓ 目前無歷史重複案名同步系統紀錄需要清理。';
+    }
+  };
+
   document.getElementById('dc-audit-links').onclick = () => {
     const aud = auditCrossTableIntegrity(db);
     resEl.classList.remove('hidden');
@@ -4542,14 +4604,15 @@ function openDataCalibrationModal() {
   };
 
   document.getElementById('dc-run-all').onclick = () => {
-    // 嚴格依序執行：1. 修復重複 ID → 2. 校正既有個人案 → 3. 社區誤綁校對與回填 → 4. 跨表關聯完整性健檢（只讀）
+    // 嚴格依序執行：1. 修復重複 ID → 2. 校正既有個人案 → 3. 社區誤綁校對與回填 → 4. 清理重複案名同步紀錄 → 5. 跨表關聯完整性健檢（只讀）
     const rep = repairDuplicateIds(db);
     const pers = correctExistingPersonalListings();
     const comm = backfillCommunitiesFromNotes();
+    const cleanedLogs = cleanDuplicateMasterTitleLogs(db);
     const aud = auditCrossTableIntegrity(db);
     const commFixed = (comm.unlinked || 0) + (comm.rebound || 0);
 
-    const hasAnyChange = rep.count > 0 || pers.count > 0 || commFixed > 0 || comm.linkedHouses > 0 || comm.createdCommunities > 0;
+    const hasAnyChange = rep.count > 0 || pers.count > 0 || commFixed > 0 || comm.linkedHouses > 0 || comm.createdCommunities > 0 || cleanedLogs.removed > 0;
     const step1Text = rep.validAfter
       ? (rep.count > 0 ? `已修復 ${rep.count} 筆重複／空白 ID（結構驗證通過）` : '0 筆異常（12 表健檢通過）')
       : `已修復 ${rep.count} 筆，但仍有結構異常：${(rep.errorsAfter || [])[0] || ''}`;
@@ -4559,13 +4622,16 @@ function openDataCalibrationModal() {
     const step3Text = (commFixed > 0 || comm.linkedHouses > 0 || comm.createdCommunities > 0)
       ? `解除誤綁 ${comm.unlinked || 0} 筆、改綁 ${comm.rebound || 0} 筆、補回 ${comm.linkedHouses} 筆（新建 ${comm.createdCommunities} 個社區）`
       : '0 筆誤綁、0 筆待補（社區歸屬均正確）';
-    const step4Text = aud.ok
+    const step4Text = cleanedLogs.removed > 0
+      ? `已清理 ${cleanedLogs.removed} 筆重複案名同步系統紀錄`
+      : '0 筆需清理';
+    const step5Text = aud.ok
       ? '0 筆斷裂（跨表關聯完整）'
       : `偵測到 ${aud.totalIssues} 筆斷裂關聯（請見下方清單手動確認）`;
 
     if (hasAnyChange) {
       persist(
-        `⚡ 資料校正完成：修復 ID ${rep.count} 筆、個人案 ${pers.count} 筆、社區修正 ${commFixed + comm.linkedHouses} 筆`,
+        `⚡ 資料校正完成：修復 ID ${rep.count} 筆、個人案 ${pers.count} 筆、社區修正 ${commFixed + comm.linkedHouses} 筆、清理重複紀錄 ${cleanedLogs.removed} 筆`,
         { skipCloud: !rep.validAfter }
       );
       render();
@@ -4579,12 +4645,13 @@ function openDataCalibrationModal() {
       ? 'text-xs p-3 rounded-xl tint-success border border-primary-soft space-y-2'
       : 'text-xs p-3 rounded-xl tint-warning border border-warning-soft space-y-2';
     resEl.innerHTML = `
-      <div class="font-bold text-[var(--foreground)]">⚡ 全部資料校正與健檢已完成（共 4 項）</div>
+      <div class="font-bold text-[var(--foreground)]">⚡ 全部資料校正與健檢已完成（共 5 項）</div>
       <ul class="space-y-1 text-[var(--foreground)]">
         <li><b>1. 🔧 修復重複 ID：</b>${esc(step1Text)}</li>
         <li><b>2. ✨ 校正個人案（佳麒）：</b>${esc(step2Text)}</li>
         <li><b>3. 🏢 社區誤綁校對與回填：</b>${esc(step3Text)}</li>
-        <li><b>4. 🔗 跨表關聯健檢：</b>${esc(step4Text)}</li>
+        <li><b>4. 🧹 清理重複案名同步紀錄：</b>${esc(step4Text)}</li>
+        <li><b>5. 🔗 跨表關聯健檢：</b>${esc(step5Text)}</li>
       </ul>
       ${!aud.ok ? `<div class="pt-1.5 border-t border-warning-soft space-y-1.5">${renderAuditResultHtml(aud)}</div>` : ''}
       ${(rep.count > 0 && rep.validAfter && isCloudConfigured())
@@ -6445,7 +6512,32 @@ function applyMasterDiffField(diffItem, fieldObj) {
       isSystem: true,
       createdAt: now,
     });
-  } else if (fieldObj.key === 'title' || fieldObj.key === 'pingTotal' || fieldObj.key === 'parkingType') {
+  } else if (fieldObj.key === 'title') {
+    if (!l && !h) return false;
+    if (l) {
+      l.title = fieldObj.incomingVal;
+      l.updatedAt = now;
+    }
+    const siblingCount = h ? db.listings.filter((x) => x.houseId === h.id).length : 0;
+    if (h && siblingCount <= 1) {
+      h.title = fieldObj.incomingVal;
+      h.updatedAt = now;
+    }
+    db.activityLogs.push({
+      id: genId('AL'),
+      date: today,
+      type: '狀態異動',
+      direction: '內部紀錄',
+      note: `📥 總表同步確認套用「${fieldObj.label}」：${fieldObj.localDisplay} → ${fieldObj.incomingDisplay}`,
+      contactIds: [],
+      houseId: h?.id || l?.houseId || '',
+      listingId: l?.id || '',
+      refType: l ? 'listing' : 'house',
+      refId: l ? l.id : (h?.id || ''),
+      isSystem: true,
+      createdAt: now,
+    });
+  } else if (fieldObj.key === 'pingTotal' || fieldObj.key === 'parkingType') {
     if (!h) return false;
     h[fieldObj.key] = fieldObj.incomingVal;
     h.updatedAt = now;
@@ -6582,6 +6674,16 @@ function mergeMasterExcelItems(items, opts) {
     if (sheetName && !cand.sheetNames.includes(sheetName)) cand.sheetNames.push(sheetName);
   };
 
+  const multiListingHouseIds = new Set();
+  const houseBatchRefs = new Map(); // houseId -> Set of distinct listing/extRef keys in current batch
+  const dbHouseListingCounts = new Map();
+  db.listings.forEach((l) => {
+    if (!l.houseId) return;
+    const c = (dbHouseListingCounts.get(l.houseId) || 0) + 1;
+    dbHouseListingCounts.set(l.houseId, c);
+    if (c >= 2) multiListingHouseIds.add(l.houseId);
+  });
+
   (items || []).forEach((raw) => {
     if (!raw || typeof raw !== 'object') return;
     const { mListing, mHouse } = resolveHouseMatchForPreScan(raw);
@@ -6591,12 +6693,16 @@ function mergeMasterExcelItems(items, opts) {
     const sheetName = cleanPlaceholder(raw.sheetName);
     const extRef = cleanPlaceholder(raw.externalRef);
     const incomingNote = normalizeMasterDiffSnapVal(raw.note, 'viewingRule');
-    const title = cleanPlaceholder(raw.title) || (addressRaw ? `${district} ${addressRaw}` : `${sheetName}物件 ${extRef}`.trim());
     const incPing = Number(raw.pingTotal) || 0;
     const pType = PARKING_TYPES.includes(raw.parkingType) ? raw.parkingType : mapParkingType(raw.parkingType);
     const commName = cleanCommunityName(raw.communityName) || extractCommunityNameFromText(incomingNote);
 
-    if (title) pushHouseCand(mHouse, mListing, raw, 'title', title, title, title);
+    if (!houseBatchRefs.has(mHouse.id)) houseBatchRefs.set(mHouse.id, new Set());
+    const refKey = mListing?.id || extRef || `${sheetName}::${cleanPlaceholder(raw.title)}`;
+    if (refKey) houseBatchRefs.get(mHouse.id).add(refKey);
+    if (houseBatchRefs.get(mHouse.id).size >= 2) multiListingHouseIds.add(mHouse.id);
+
+    // v2.0.0：案名已改由每筆銷售單 listing.title 獨立保存，不再視為共享房屋衝突欄位（僅硬體坪數／車位／社區屬房屋共用）
     if (incPing > 0) pushHouseCand(mHouse, mListing, raw, 'pingTotal', normalizeMasterDiffSnapVal(incPing, 'pingTotal'), incPing, `${incPing} 坪`);
     if (pType) pushHouseCand(mHouse, mListing, raw, 'parkingType', pType, pType, pType);
     if (commName) pushHouseCand(mHouse, mListing, raw, 'community', normCommConflictKey(commName), commName, commName);
@@ -6853,24 +6959,55 @@ function mergeMasterExcelItems(items, opts) {
         });
       }
 
-      // 5) House non-private hardware & community comparison (backfill empty, surface diffs when both non-empty and different; skip per-listing diffs when 同屋多件 conflict exists to prevent ping-pong overwrites)
+      // 5) House non-private hardware & community comparison + per-listing independent marketing title
       if (matchedHouse) {
         const hasSharedConflict = (fk) => sharedHouseConflictMap.has(`${matchedHouse.id}::${fk}`);
+        const isMultiListingHouse = multiListingHouseIds.has(matchedHouse.id)
+          || db.listings.filter((x) => x.houseId === matchedHouse.id).length >= 2;
 
-        const localTitle = cleanPlaceholder(matchedHouse.title);
-        if (title && !localTitle) {
-          matchedHouse.title = title;
-          changedMeta = true;
-        } else if (title && localTitle && localTitle !== title && !hasSharedConflict('title')) {
-          rawFieldDiffs.push({
-            key: 'title',
-            label: '案名',
-            localDisplay: localTitle,
-            incomingDisplay: title,
-            localVal: localTitle,
-            incomingVal: title,
-            resolution: '',
-          });
+        // v2.0.0：每筆銷售單獨立維護 listing.title（同屋多件時各留各自的行銷案名，絕不互相覆蓋共享 house.title）
+        const localListingTitle = cleanPlaceholder(matchedListing.title);
+        const localHouseTitle = cleanPlaceholder(matchedHouse.title);
+        if (title) {
+          if (isMultiListingHouse) {
+            if (!localHouseTitle) {
+              matchedHouse.title = title;
+              changedMeta = true;
+            }
+            if (!localListingTitle) {
+              matchedListing.title = title;
+              changedMeta = true;
+            } else if (localListingTitle !== title) {
+              rawFieldDiffs.push({
+                key: 'title',
+                label: '案名',
+                localDisplay: localListingTitle,
+                incomingDisplay: title,
+                localVal: localListingTitle,
+                incomingVal: title,
+                resolution: '',
+              });
+            }
+          } else {
+            const effectiveLocalTitle = localListingTitle || localHouseTitle;
+            if (!effectiveLocalTitle) {
+              matchedHouse.title = title;
+              matchedListing.title = title;
+              changedMeta = true;
+            } else if (effectiveLocalTitle !== title) {
+              rawFieldDiffs.push({
+                key: 'title',
+                label: '案名',
+                localDisplay: effectiveLocalTitle,
+                incomingDisplay: title,
+                localVal: effectiveLocalTitle,
+                incomingVal: title,
+                resolution: '',
+              });
+            } else if (!localListingTitle) {
+              matchedListing.title = title;
+            }
+          }
         }
 
         const localPing = Number(matchedHouse.pingTotal || 0);
@@ -6944,7 +7081,7 @@ function mergeMasterExcelItems(items, opts) {
               stats.keptDiffList.push({
                 listingId: matchedListing.id,
                 houseId: matchedHouse?.id || '',
-                title: getHouseDisplayTitle(matchedHouse) || title,
+                title: getListingDisplayTitle(matchedListing, matchedHouse) || title,
                 externalRef: matchedListing.externalRef || extRef,
                 sheetName: sheetName || matchedListing.syncSheet || '',
                 key: fObj.key,
@@ -6964,7 +7101,7 @@ function mergeMasterExcelItems(items, opts) {
         const diffEntry = {
           listingId: matchedListing.id,
           houseId: matchedHouse?.id || '',
-          title: getHouseDisplayTitle(matchedHouse) || title,
+          title: getListingDisplayTitle(matchedListing, matchedHouse) || title,
           externalRef: matchedListing.externalRef || extRef,
           source: matchedListing.source,
           sheetName: sheetName || matchedListing.syncSheet || '',
@@ -7070,6 +7207,7 @@ function mergeMasterExcelItems(items, opts) {
     db.listings.unshift({
       id: lId,
       houseId,
+      title,
       source: effectiveSrc,
       sourceRefId: '',
       sourceDevCaseId: '',
@@ -7924,13 +8062,14 @@ function buildSanitizedReportSnapshot(r, customTitle, shareOpts) {
   const timeline = includeTimeline
     ? (r.timeline || []).slice(0, 50).map((t) => ({
         date: t.date,
+        pillar: t.pillar || 'relation',
         badge: t.badge,
         title: includeTitles ? sanitizeShareText(t.title) : `[${t.badge || '作業'}紀錄]`,
         detail: includeDetails ? sanitizeShareText(t.detail) : '',
       }))
     : [];
   return {
-    title: String(customTitle || `工作情況簡報（${r.startDate} ～ ${r.endDate}）`).trim().slice(0, 80),
+    title: String(customTitle || `個人工作複盤簡報（${r.startDate} ～ ${r.endDate}）`).trim().slice(0, 80),
     ownerLabel: db.meta?.owner || 'C.C.LIN',
     storeLabel: db.meta?.store || '',
     startDate: r.startDate,
@@ -7942,6 +8081,13 @@ function buildSanitizedReportSnapshot(r, customTitle, shareOpts) {
       includeDetails,
     },
     totalLogs: r.totalLogs,
+    totalActions: Number(r.totalActions) || timeline.length,
+    pillarCounts: r.pillarCounts ? {
+      dev: Number(r.pillarCounts.dev) || 0,
+      inventory: Number(r.pillarCounts.inventory) || 0,
+      buyer: Number(r.pillarCounts.buyer) || 0,
+      relation: Number(r.pillarCounts.relation) || 0,
+    } : null,
     callsAndLine: r.callsAndLine,
     visits: r.visits,
     viewings: r.viewings,
@@ -7959,7 +8105,7 @@ function buildSanitizedReportSnapshot(r, customTitle, shareOpts) {
     remindersOpenInRangeCount: r.remindersOpenInRangeCount,
     reminderCompletionRate: r.reminderCompletionRate,
     newListingsPersonal: r.newListingsPersonal,
-    newListings: r.newListings,
+    newListings: r.newListingsPersonal,
     newDevCases: r.newDevCases,
     promotedDevs: r.promotedDevs,
     newDemands: r.newDemands,

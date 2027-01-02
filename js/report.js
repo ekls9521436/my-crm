@@ -53,6 +53,133 @@ function isNonPersonalMasterSyncLog(log) {
   return false;
 }
 
+function isPersonalOwnedHouseForReport(h) {
+  if (!h) return false;
+  if ((db.devCases || []).some((d) => d.houseId === h.id)) return true;
+  const hListings = (db.listings || []).filter((l) => l.houseId === h.id);
+  if (hListings.some((l) => l.source === '個人')) return true;
+  if (hListings.length > 0) return false; // 僅屬公司／配案之房屋主檔，不計入個人建檔
+  return !/總表|安居聯盟/.test(String(h.note || ''));
+}
+
+function formatReportTargetLabel(l) {
+  const parts = [];
+  const seen = new Set();
+  const pushPart = (key, text) => {
+    if (!text || seen.has(key)) return;
+    seen.add(key);
+    parts.push(text);
+  };
+
+  if (l.listingId) {
+    const lst = getListing(l.listingId);
+    const lh = lst ? getHouse(lst.houseId) : null;
+    const lTitle = typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(lst, lh) : getHouseDisplayTitle(lh);
+    if (lst) pushPart(`listing:${lst.id}`, `${lst.code ? `[${lst.code}] ` : ''}${lTitle || lst.id}`);
+  }
+  if (l.houseId) {
+    const h = getHouse(l.houseId);
+    if (h) {
+      const hc = typeof getHouseDisplayCode === 'function' ? getHouseDisplayCode(h) : (h.code || '');
+      const hasSameHouseViaListing = l.listingId && getListing(l.listingId)?.houseId === h.id;
+      if (!hasSameHouseViaListing) {
+        pushPart(`house:${h.id}`, `${hc ? `[${hc}] ` : ''}${getHouseDisplayTitle(h)}`);
+      }
+    }
+  }
+  if (l.refType === 'devCase' && l.refId) {
+    const dv = getDevCase(l.refId);
+    if (dv && !l.houseId) {
+      const dh = getHouse(dv.houseId);
+      pushPart(`devCase:${dv.id}`, `${dv.code ? `[${dv.code}] ` : ''}${getHouseDisplayTitle(dh)}`);
+    }
+  }
+  (l.contactIds || []).forEach((cid) => {
+    const c = getContact(cid);
+    if (c) pushPart(`contact:${c.id}`, `${c.code ? `[${c.code}] ` : ''}${c.name}`);
+  });
+  const commId = l.communityId || (l.refType === 'community' ? l.refId : '');
+  if (commId) {
+    const cm = getComm(commId);
+    if (cm) pushPart(`community:${cm.id}`, `${cm.code ? `[${cm.code}] ` : ''}${cm.title}`);
+  }
+  const scoutMid = l.scoutMissionId || (l.refType === 'scoutMission' ? l.refId : '');
+  if (scoutMid) {
+    pushPart(`scoutMission:${scoutMid}`, `[${scoutMid}] 外勤掃街`);
+  }
+  if (Array.isArray(l.linkedRefs)) {
+    l.linkedRefs.forEach((ref) => {
+      if (!ref || !ref.type || !ref.id) return;
+      const k = `${ref.type}:${ref.id}`;
+      if (seen.has(k)) return;
+      if (ref.type === 'contact') {
+        const c = getContact(ref.id);
+        if (c) pushPart(k, `${c.code ? `[${c.code}] ` : ''}${c.name}`);
+      } else if (ref.type === 'demand') {
+        const dm = getDemand(ref.id);
+        const b = dm ? getContact(dm.buyerContactId) : null;
+        if (dm) pushPart(k, `${dm.code ? `[${dm.code}] ` : ''}${b?.name || '買方需求'}`);
+      } else if (ref.type === 'community') {
+        const cm = getComm(ref.id);
+        if (cm) pushPart(k, `${cm.code ? `[${cm.code}] ` : ''}${cm.title}`);
+      } else if (ref.type === 'house') {
+        const h = getHouse(ref.id);
+        const hc = h && typeof getHouseDisplayCode === 'function' ? getHouseDisplayCode(h) : (h?.code || '');
+        if (h) pushPart(k, `${hc ? `[${hc}] ` : ''}${getHouseDisplayTitle(h)}`);
+      } else if (ref.type === 'devCase') {
+        const dv = getDevCase(ref.id);
+        const dh = dv ? getHouse(dv.houseId) : null;
+        if (dv) pushPart(k, `${dv.code ? `[${dv.code}] ` : ''}${getHouseDisplayTitle(dh)}`);
+      } else if (ref.type === 'listing') {
+        const lst = getListing(ref.id);
+        const lh = lst ? getHouse(lst.houseId) : null;
+        const lTitle = typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(lst, lh) : getHouseDisplayTitle(lh);
+        if (lst) pushPart(k, `${lst.code ? `[${lst.code}] ` : ''}${lTitle}`);
+      } else if (ref.type === 'scoutMission') {
+        pushPart(k, `[${ref.id}] 外勤掃街`);
+      }
+    });
+  }
+  return parts.join(' · ') || '一般紀錄';
+}
+
+function classifyReportLogPillar(l) {
+  const t = String(l.type || '');
+  const note = String(l.note || '');
+  const refs = Array.isArray(l.linkedRefs) ? l.linkedRefs : [];
+  if (
+    t === '買方帶看'
+    || t === '出價斡旋'
+    || l.refType === 'match'
+    || refs.some((r) => r && r.type === 'demand')
+    || /(帶看|看屋|出價|斡旋|要約|約看)/.test(note)
+  ) return 'buyer';
+  if (
+    t === '寄開發信'
+    || t === '現場判斷'
+    || t === '調閱謄本／實價'
+    || l.refType === 'devCase'
+    || l.refType === 'scoutMission'
+    || Boolean(l.scoutMissionId)
+    || refs.some((r) => r && (r.type === 'devCase' || r.type === 'scoutMission'))
+  ) return 'dev';
+  if (
+    t === '屋主回報'
+    || t === '調價'
+    || l.refType === 'listing'
+    || Boolean(l.listingId)
+    || refs.some((r) => r && r.type === 'listing')
+  ) return 'inventory';
+  return 'relation';
+}
+
+const REPORT_PILLAR_META = [
+  { key: 'dev', label: '開發與掃街', icon: '🧭' },
+  { key: 'inventory', label: '個人庫存經營', icon: '🏠' },
+  { key: 'buyer', label: '買方與帶看', icon: '🎯' },
+  { key: 'relation', label: '關係與深耕', icon: '🤝' },
+];
+
 function computeWorkReport(rawStart, rawEnd, opts) {
   let startDate = rawStart || todayStr();
   let endDate = rawEnd || todayStr();
@@ -64,8 +191,9 @@ function computeWorkReport(rawStart, rawEnd, opts) {
     const d = toDay(v);
     return /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= startDate && d <= endDate;
   };
+  const today = todayStr();
 
-  // v1.1.5：嚴格排除非個人案（公司／配案）的總表自動同步、確認套用與系統狀態異動紀錄；v1.1.9：排除 1:N 跨開發案轉錄複本避免重複計算
+  // 嚴格排除公司／配案總表自動同步與 1:N 轉錄複本
   const allLogsInRange = (db.activityLogs || []).filter((l) =>
     inRange(l.date || l.createdAt) && !isNonPersonalMasterSyncLog(l) && l.isMergedScoutCopy !== true
   );
@@ -85,18 +213,19 @@ function computeWorkReport(rawStart, rawEnd, opts) {
     .sort((a, b) => b[1] - a[1])
     .map(([type, count]) => ({ type, count }));
 
-  const letters = (db.letterHistory || []).filter((x) => inRange(x.sentDate || x.createdAt));
+  const letters = (db.letterHistory || []).filter((x) => inRange(x.sentAt || x.sentDate || x.createdAt));
   const lettersReplied = letters.filter((x) => x.replied).length;
   const letterReplyRate = letters.length ? Math.round((lettersReplied / letters.length) * 100) : 0;
 
-  const newHouses = (db.houses || []).filter((x) => inRange(x.createdAt)).length;
-  const newDevCases = (db.devCases || []).filter((x) => inRange(x.createdAt)).length;
-  const newListingsArr = (db.listings || []).filter((x) => inRange(x.createdAt));
-  const newDemands = (db.buyerDemands || []).filter((x) => inRange(x.createdAt)).length;
-  const newContacts = (db.contacts || []).filter((x) => inRange(x.createdAt)).length;
-  const newCommunities = (db.communities || []).filter((x) => inRange(x.createdAt)).length;
+  // 嚴格只計算「使用者本人」的新建檔與成交（徹底排除公司／配案／它司總表）
+  const newHousesArr = (db.houses || []).filter((x) => inRange(x.createdAt) && isPersonalOwnedHouseForReport(x));
+  const newDevCasesArr = (db.devCases || []).filter((x) => inRange(x.createdAt));
+  const newListingsPersonalArr = (db.listings || []).filter((x) => x.source === '個人' && inRange(x.createdAt));
+  const newDemandsArr = (db.buyerDemands || []).filter((x) => !isExternalBuyerDemand(x) && inRange(x.createdAt));
+  const newContactsArr = (db.contacts || []).filter((x) => inRange(x.createdAt));
+  const newCommunitiesArr = (db.communities || []).filter((x) => inRange(x.createdAt));
 
-  // v1.1.5：報表調價僅保留「個人案（source === '個人'）」，排除公司案／配案之總表自動同步與確認套用調價
+  // 個人案調價（排除公司／配案）
   const priceChanges = (db.priceHistory || []).filter((x) => {
     if (!inRange(x.changedAt || x.date || x.createdAt)) return false;
     const lst = getListing(x.listingId);
@@ -104,45 +233,334 @@ function computeWorkReport(rawStart, rawEnd, opts) {
     return !/總表同步|總表自動同步|安居聯盟/.test(String(x.reason || ''));
   });
   const offers = (db.offerHistory || []).filter((x) => inRange(x.date || x.createdAt));
-  const closedListings = (db.listings || []).filter((x) => x.status === '已成交' && inRange(x.closedDate || x.updatedAt));
-  const closedWithPrice = closedListings.filter((l) => Number(l.closedPrice) > 0);
-  const missingClosedPriceCount = closedListings.length - closedWithPrice.length;
-  const closedVolume = closedWithPrice.reduce((sum, l) => sum + Number(l.closedPrice), 0);
-  const promotedDevs = (db.devCases || []).filter((x) => x.status === '已簽回' && inRange(x.updatedAt)).length;
 
-  const remindersCompleted = (db.reminders || []).filter((r) => r.status === 'done' && !isNonPersonalListingReminder(r) && inRange(r.completedAt || r.updatedAt));
-  const remindersOpenInRange = (db.reminders || []).filter((r) => r.status === 'open' && !isNonPersonalListingReminder(r) && inRange(r.dueDate));
+  // 個人成交（嚴格限 source === '個人'，不再混入公司／配案總表已成交案件）
+  const closedListings = (db.listings || []).filter((x) =>
+    x.source === '個人' && x.status === '已成交' && inRange(x.closedDate || x.updatedAt)
+  );
+  const closedWithPrice = closedListings.filter((l) => Number(l.closedPrice) > 0);
+  const missingClosedPriceListings = closedListings.filter((l) => !(Number(l.closedPrice) > 0));
+  const missingClosedPriceCount = missingClosedPriceListings.length;
+  const closedVolume = closedWithPrice.reduce((sum, l) => sum + Number(l.closedPrice), 0);
+
+  const promotedDevsArr = (db.devCases || []).filter((x) => x.status === '已簽回' && inRange(x.updatedAt));
+  const promotedDevs = promotedDevsArr.length;
+
+  // 外勤掃街關聯／轉入數
+  const scoutLinkedInRange = [];
+  (db.devCases || []).forEach((dv) => {
+    (dv.scoutMissionRefs || []).forEach((sr) => {
+      if (inRange(sr.linkedAt || sr.date)) {
+        scoutLinkedInRange.push({ devCase: dv, ref: sr });
+      }
+    });
+  });
+
+  const remindersCompleted = (db.reminders || []).filter((r) =>
+    r.status === 'done' && !isNonPersonalListingReminder(r) && inRange(r.completedAt || r.updatedAt)
+  );
+  const remindersOpenInRange = (db.reminders || []).filter((r) =>
+    r.status === 'open' && !isNonPersonalListingReminder(r) && inRange(r.dueDate)
+  );
   const remindersTotalInPeriod = remindersCompleted.length + remindersOpenInRange.length;
   const reminderCompletionRate = remindersTotalInPeriod ? Math.round((remindersCompleted.length / remindersTotalInPeriod) * 100) : 0;
 
+  // 期間個人行動明細（附戰場分類 pillar + v2.0.0 編號）
   const timeline = [];
   logsInRange.forEach((l) => {
-    const h = l.houseId ? getHouse(l.houseId) : null;
-    const cNames = (l.contactIds || []).map((cid) => getContact(cid)?.name).filter(Boolean).join('、');
-    const scoutLabel = (l.scoutMissionId || l.refType === 'scoutMission') ? `掃街 ${l.scoutMissionId || l.refId}` : '';
-    const targetLabel = [h?.title, cNames].filter(Boolean).join(' · ') || scoutLabel || '一般紀錄';
-    timeline.push({ date: toDay(l.date || l.createdAt), badge: l.type || '互動', kind: 'log', isSystem: Boolean(l.isSystem), title: targetLabel, detail: l.note || '' });
+    timeline.push({
+      date: toDay(l.date || l.createdAt),
+      pillar: classifyReportLogPillar(l),
+      badge: l.type || '互動',
+      kind: 'log',
+      isSystem: Boolean(l.isSystem),
+      title: formatReportTargetLabel(l),
+      detail: l.note || '',
+    });
   });
   letters.forEach((lt) => {
     const dv = getDevCase(lt.devCaseId);
     const h = dv ? getHouse(dv.houseId) : null;
-    timeline.push({ date: toDay(lt.sentDate || lt.createdAt), badge: '開發信', kind: 'letter', title: `${h?.title || lt.devCaseId}（第 ${lt.round} 輪）`, detail: `${lt.replied ? '✓ 已回電' : '待回應'}${lt.responseNote ? `｜${lt.responseNote}` : ''}` });
+    timeline.push({
+      date: toDay(lt.sentAt || lt.sentDate || lt.createdAt),
+      pillar: 'dev',
+      badge: '開發信',
+      kind: 'letter',
+      title: `${dv?.code ? `[${dv.code}] ` : ''}${getHouseDisplayTitle(h) || lt.devCaseId}（第 ${lt.round} 輪）`,
+      detail: `${lt.replied ? '✓ 已回電' : '待回應'}${lt.responseNote ? `｜${lt.responseNote}` : ''}`,
+    });
   });
   offers.forEach((of) => {
     const m = byId(db.matches, of.matchId);
-    const l = m ? getListing(m.listingId) : null;
+    const l = m ? getListing(m.listingId) : (of.listingId ? getListing(of.listingId) : null);
+    const dm = m ? getDemand(m.demandId) : (of.demandId ? getDemand(of.demandId) : null);
+    const b = dm ? getContact(dm.buyerContactId) : null;
     const h = l ? getHouse(l.houseId) : null;
-    timeline.push({ date: toDay(of.date || of.createdAt), badge: '出價斡旋', kind: 'offer', title: `${h?.title || '配對案件'}｜${of.offerPrice} 萬`, detail: `${of.offerType}・${of.result}${of.note ? `｜${of.note}` : ''}` });
+    timeline.push({
+      date: toDay(of.date || of.createdAt),
+      pillar: 'buyer',
+      badge: '出價斡旋',
+      kind: 'offer',
+      title: `${l?.code ? `[${l.code}] ` : ''}${(typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(l, h) : getHouseDisplayTitle(h)) || '配對案件'}${b ? ` · ${dm?.code ? `[${dm.code}] ` : ''}${b.name}` : ''}｜${of.offerPrice} 萬`,
+      detail: `${of.offerType || '出價'}・${of.result || '議價中'}${of.note ? `｜${of.note}` : ''}`,
+    });
   });
   priceChanges.forEach((pc) => {
     const l = getListing(pc.listingId);
     const h = l ? getHouse(l.houseId) : null;
-    timeline.push({ date: toDay(pc.changedAt || pc.date || pc.createdAt), badge: '調價', kind: 'price', title: `${h?.title || pc.listingId}`, detail: `${pc.oldPrice} 萬 → ${pc.newPrice} 萬${pc.reason ? `（${pc.reason}）` : ''}` });
+    const oldP = Number(pc.oldPrice) || 0;
+    const newP = Number(pc.newPrice) || 0;
+    const pctStr = oldP > 0 ? ` (${newP < oldP ? '' : '+'}${(((newP - oldP) / oldP) * 100).toFixed(1)}%)` : '';
+    timeline.push({
+      date: toDay(pc.changedAt || pc.date || pc.createdAt),
+      pillar: 'inventory',
+      badge: '調價',
+      kind: 'price',
+      title: `${l?.code ? `[${l.code}] ` : ''}${(typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(l, h) : getHouseDisplayTitle(h)) || pc.listingId}`,
+      detail: `${oldP} 萬 → ${newP} 萬${pctStr}${pc.reason ? `｜${pc.reason}` : ''}`,
+    });
+  });
+  closedListings.forEach((l) => {
+    const h = getHouse(l.houseId);
+    const cp = Number(l.closedPrice) || 0;
+    timeline.push({
+      date: toDay(l.closedDate || l.updatedAt),
+      pillar: 'inventory',
+      badge: '個人成交',
+      kind: 'closed',
+      title: `${l.code ? `[${l.code}] ` : ''}${(typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(l, h) : getHouseDisplayTitle(h)) || l.id}`,
+      detail: cp > 0 ? `實計成交價 ${cp} 萬` : '⚠ 待補成交價（尚未計入成交總額）',
+    });
+  });
+  // 新增個人建檔項目納入明細，一眼看清新建了誰／哪筆案
+  newDevCasesArr.forEach((dv) => {
+    const h = getHouse(dv.houseId);
+    timeline.push({
+      date: toDay(dv.createdAt),
+      pillar: 'dev',
+      badge: '新增開發',
+      kind: 'create',
+      title: `${dv.code ? `[${dv.code}] ` : ''}${getHouseDisplayTitle(h)}`,
+      detail: `${dv.devSource || ''}・${dv.status || ''}`.replace(/^・|・$/g, ''),
+    });
+  });
+  newListingsPersonalArr.forEach((l) => {
+    const h = getHouse(l.houseId);
+    timeline.push({
+      date: toDay(l.createdAt),
+      pillar: 'inventory',
+      badge: '新增個人委託',
+      kind: 'create',
+      title: `${l.code ? `[${l.code}] ` : ''}${typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(l, h) : getHouseDisplayTitle(h)}`,
+      detail: `${l.contractType || ''}・開價 ${l.priceAsk || 0} 萬`,
+    });
+  });
+  newDemandsArr.forEach((dm) => {
+    const b = getContact(dm.buyerContactId);
+    timeline.push({
+      date: toDay(dm.createdAt),
+      pillar: 'buyer',
+      badge: '新增自客需求',
+      kind: 'create',
+      title: `${dm.code ? `[${dm.code}] ` : ''}${b?.name || '買方'}`,
+      detail: `預算 ${dm.budgetMax || 0} 萬・${(dm.prefDistricts || []).join('/') || '不限區'}`,
+    });
+  });
+  newContactsArr.forEach((c) => {
+    timeline.push({
+      date: toDay(c.createdAt),
+      pillar: 'relation',
+      badge: '新增人脈',
+      kind: 'create',
+      title: `${c.code ? `[${c.code}] ` : ''}${c.name}${c.alias ? `（${c.alias}）` : ''}`,
+      detail: [c.careTier, ...(getEffectiveContactRoles(c) || [])].filter(Boolean).join('・'),
+    });
+  });
+  newCommunitiesArr.forEach((cm) => {
+    timeline.push({
+      date: toDay(cm.createdAt),
+      pillar: 'relation',
+      badge: '新增單位',
+      kind: 'create',
+      title: `${cm.code ? `[${cm.code}] ` : ''}${cm.title}`,
+      detail: [cm.entityType, cm.district, cm.status].filter(Boolean).join('・'),
+    });
   });
   remindersCompleted.forEach((r) => {
-    timeline.push({ date: toDay(r.completedAt || r.updatedAt), badge: '完成待辦', kind: 'rem', title: r.title, detail: `原到期日 ${r.dueDate}` });
+    const remPillar = r.sourceType === 'devCase' ? 'dev' : (r.sourceType === 'listing' ? 'inventory' : (r.sourceType === 'match' || r.sourceType === 'demand' ? 'buyer' : 'relation'));
+    timeline.push({
+      date: toDay(r.completedAt || r.updatedAt),
+      pillar: remPillar,
+      badge: '完成待辦',
+      kind: 'rem',
+      title: r.title,
+      detail: r.dueDate ? `原到期日 ${r.dueDate}` : '',
+    });
   });
+
   timeline.sort((a, b) => b.date.localeCompare(a.date));
+
+  // 四大戰場重心統計
+  const pillarCounts = { dev: 0, inventory: 0, buyer: 0, relation: 0 };
+  const byPillar = { dev: [], inventory: [], buyer: [], relation: [] };
+  timeline.forEach((item) => {
+    const pk = pillarCounts[item.pillar] !== undefined ? item.pillar : 'relation';
+    pillarCounts[pk] += 1;
+    byPillar[pk].push(item);
+  });
+  const totalActions = timeline.length;
+
+  // 三、下週工作修正線索（嚴格僅掃描使用者個人案件）
+  const clues = [];
+  // 1) 本期個人案降價後尚未記錄推進
+  const droppedListingIds = [...new Set(priceChanges.filter((p) => Number(p.newPrice) < Number(p.oldPrice)).map((p) => p.listingId))];
+  const dropNoFollow = droppedListingIds.filter((lid) => {
+    const lst = getListing(lid);
+    if (!lst || lst.source !== '個人' || lst.status === '已成交' || lst.status === '撤案下架') return false;
+    const latestDropDate = priceChanges
+      .filter((p) => p.listingId === lid)
+      .map((p) => toDay(p.changedAt || p.date || p.createdAt))
+      .sort()
+      .pop() || startDate;
+    const hasPostDropPush = (db.activityLogs || []).some((l) => {
+      if (l.isSystem === true || isNonPersonalMasterSyncLog(l)) return false;
+      const d = toDay(l.date || l.createdAt);
+      if (d < latestDropDate) return false;
+      const matchListing = l.listingId === lid
+        || (l.refType === 'listing' && l.refId === lid)
+        || (lst.houseId && l.houseId === lst.houseId);
+      return matchListing && (l.type === '買方帶看' || l.type === '出價斡旋' || l.type === '屋主回報' || l.type === '電話／LINE');
+    });
+    return !hasPostDropPush;
+  });
+  if (dropNoFollow.length > 0) {
+    const names = dropNoFollow.slice(0, 4).map((lid) => {
+      const l = getListing(lid);
+      const h = l ? getHouse(l.houseId) : null;
+      return `${l?.code ? `[${l.code}] ` : ''}${getHouseDisplayTitle(h)}`;
+    }).join('、');
+    clues.push({
+      level: 'warn',
+      tag: '降價後尚未推進',
+      text: `本期 ${dropNoFollow.length} 筆個人案調降開價後尚無推廣／帶看紀錄：${names}${dropNoFollow.length > 4 ? ` 等 ${dropNoFollow.length} 筆` : ''}`,
+    });
+  }
+
+  // 2) 個人案待補成交價
+  if (missingClosedPriceListings.length > 0) {
+    const names = missingClosedPriceListings.map((l) => `${l.code ? `[${l.code}] ` : ''}${getHouseDisplayTitle(getHouse(l.houseId))}`).join('、');
+    clues.push({
+      level: 'warn',
+      tag: '個人成交待補價',
+      text: `${missingClosedPriceListings.length} 筆個人成交尚未填寫成交價：${names}`,
+    });
+  }
+
+  const reportDayDiff = (fromStr, toStr) => {
+    const a = toDay(fromStr);
+    const b = toDay(toStr);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(a) || !/^\d{4}-\d{2}-\d{2}$/.test(b)) return null;
+    const [y1, m1, d1] = a.split('-').map(Number);
+    const [y2, m2, d2] = b.split('-').map(Number);
+    return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
+  };
+
+  // 3) 個人委託 14 天內到期（或已到期未處理）
+  const activePersonalListings = (db.listings || []).filter((l) =>
+    l.source === '個人' && !['已成交', '撤案下架', '已下架', '暫緩'].includes(l.status)
+  );
+  const expiringPersonal = activePersonalListings.filter((l) => {
+    if (!l.contractEnd) return false;
+    const dLeft = reportDayDiff(today, l.contractEnd);
+    return dLeft !== null && dLeft <= 14;
+  });
+  if (expiringPersonal.length > 0) {
+    const names = expiringPersonal.slice(0, 4).map((l) => {
+      const dLeft = reportDayDiff(today, l.contractEnd);
+      const tag = dLeft < 0 ? `已逾期 ${Math.abs(dLeft)} 天` : `剩 ${dLeft} 天`;
+      return `${l.code ? `[${l.code}] ` : ''}${getHouseDisplayTitle(getHouse(l.houseId))}（${tag}）`;
+    }).join('、');
+    clues.push({
+      level: 'warn',
+      tag: '個人委託將到期',
+      text: `${expiringPersonal.length} 筆個人在售委託 14 天內到期：${names}`,
+    });
+  }
+
+  // 4) 個人在售委託超過 14 天未互動回報
+  const stalledPersonal = activePersonalListings.filter((l) => {
+    const lastLogDate = (db.activityLogs || [])
+      .filter((a) => a.isSystem !== true && !isNonPersonalMasterSyncLog(a) && (a.listingId === l.id || (l.houseId && a.houseId === l.houseId)))
+      .map((a) => toDay(a.date || a.createdAt))
+      .sort()
+      .pop() || toDay(l.createdAt);
+    const gap = reportDayDiff(lastLogDate, today);
+    return gap !== null && gap >= 14;
+  });
+  if (stalledPersonal.length > 0) {
+    const names = stalledPersonal.slice(0, 4).map((l) => `${l.code ? `[${l.code}] ` : ''}${getHouseDisplayTitle(getHouse(l.houseId))}`).join('、');
+    clues.push({
+      level: 'info',
+      tag: '個人庫存停滯',
+      text: `${stalledPersonal.length} 筆個人在售案逾 14 天無互動／回報：${names}${stalledPersonal.length > 4 ? ` 等` : ''}`,
+    });
+  }
+
+  // 5) 重點開發單（A / B 級）停滯超過 7 / 14 天
+  const stalledDevs = (db.devCases || []).filter((dv) => {
+    if (!['A・重點開發', 'B・持續追蹤'].includes(dv.status)) return false;
+    const threshold = dv.status === 'A・重點開發' ? 7 : 14;
+    const lastLog = (db.activityLogs || [])
+      .filter((a) => a.isSystem !== true && ((a.refType === 'devCase' && a.refId === dv.id) || (dv.houseId && a.houseId === dv.houseId)))
+      .map((a) => toDay(a.date || a.createdAt))
+      .sort()
+      .pop();
+    const lastLetter = (db.letterHistory || [])
+      .filter((lt) => lt.devCaseId === dv.id)
+      .map((lt) => toDay(lt.sentAt || lt.sentDate || lt.createdAt))
+      .sort()
+      .pop();
+    const latestAct = [lastLog, lastLetter, toDay(dv.createdAt)].filter(Boolean).sort().pop();
+    const gap = reportDayDiff(latestAct, today);
+    return gap !== null && gap >= threshold;
+  });
+  if (stalledDevs.length > 0) {
+    const names = stalledDevs.slice(0, 4).map((dv) => `${dv.code ? `[${dv.code}] ` : ''}${getHouseDisplayTitle(getHouse(dv.houseId))}`).join('、');
+    clues.push({
+      level: 'info',
+      tag: '重點開發停滯',
+      text: `${stalledDevs.length} 筆 A／B 級開發單逾週期未跟進：${names}${stalledDevs.length > 4 ? ` 等` : ''}`,
+    });
+  }
+
+  // 6) 本期手動互動過、但目前無任何未完成提醒（潛在斷鏈）
+  const interactedContactIds = [...new Set(logsInRange.flatMap((l) => l.contactIds || []))];
+  const openRems = (db.reminders || []).filter((r) => r.status === 'open');
+  const unscheduledContacts = interactedContactIds
+    .map((cid) => getContact(cid))
+    .filter((c) => {
+      if (!c) return false;
+      if (['勿擾', '明確拒聯', '封存'].includes(c.contactPermission)) return false;
+      return !openRems.some((r) => (r.contactIds || []).includes(c.id) || (r.sourceType === 'contact' && r.sourceId === c.id));
+    });
+  if (unscheduledContacts.length > 0) {
+    const names = unscheduledContacts.slice(0, 4).map((c) => `${c.code ? `[${c.code}] ` : ''}${c.name}`).join('、');
+    clues.push({
+      level: 'info',
+      tag: '互動後未排下一步',
+      text: `本期互動過但尚未設定後續提醒的人脈（${unscheduledContacts.length} 位）：${names}${unscheduledContacts.length > 4 ? ' 等' : ''}`,
+    });
+  }
+
+  // 7) 零推進戰場提醒
+  const zeroPillars = REPORT_PILLAR_META.filter((p) => pillarCounts[p.key] === 0).map((p) => p.label);
+  if (zeroPillars.length > 0 && zeroPillars.length < 4) {
+    clues.push({
+      level: 'gap',
+      tag: '本期重心缺口',
+      text: `本期在「${zeroPillars.join('、')}」尚無紀錄，下週可優先補排時段平衡推進。`,
+    });
+  }
 
   return {
     startDate,
@@ -150,21 +568,27 @@ function computeWorkReport(rawStart, rawEnd, opts) {
     includeSystem,
     systemLogsInRangeCount,
     totalLogs: logsInRange.length,
+    totalActions,
+    pillarCounts,
+    byPillar,
+    clues,
     byType,
     callsAndLine: byTypeMap['電話／LINE'] || 0,
     visits: byTypeMap['面談／拜訪'] || 0,
     viewings: byTypeMap['買方帶看'] || 0,
     ownerReports: byTypeMap['屋主回報'] || 0,
+    scoutNotesCount: byTypeMap['現場判斷'] || 0,
+    scoutLinkedCount: scoutLinkedInRange.length,
     lettersSent: letters.length,
     lettersReplied,
     letterReplyRate,
-    newHouses,
-    newDevCases,
-    newListings: newListingsArr.length,
-    newListingsPersonal: newListingsArr.filter((l) => l.source === '個人').length,
-    newDemands,
-    newContacts,
-    newCommunities,
+    newHouses: newHousesArr.length,
+    newDevCases: newDevCasesArr.length,
+    newListings: newListingsPersonalArr.length,
+    newListingsPersonal: newListingsPersonalArr.length,
+    newDemands: newDemandsArr.length,
+    newContacts: newContactsArr.length,
+    newCommunities: newCommunitiesArr.length,
     priceChangesCount: priceChanges.length,
     offersCount: offers.length,
     closedCount: closedListings.length,
@@ -180,36 +604,82 @@ function computeWorkReport(rawStart, rawEnd, opts) {
 }
 
 function formatWorkReportText(r) {
+  const pc = r.pillarCounts || { dev: 0, inventory: 0, buyer: 0, relation: 0 };
+  const totalAct = Number(r.totalActions ?? r.timeline?.length ?? 0);
   const lines = [
-    `【C.C.LIN.房仲作業系統・工作情況報表】`,
-    `統計期間：${r.startDate} ～ ${r.endDate}${r.includeSystem ? '（含系統自動同步紀錄）' : '（僅個人實際工作紀錄）'}`,
+    `【C.C.LIN.房仲作業系統・個人工作複盤報表】`,
+    `統計期間：${r.startDate} ～ ${r.endDate}（嚴格限個人實際工作，已排除公司／配案總表）`,
     `────────────────────`,
-    `一、核心工作量`,
-    `・總互動紀錄：${r.totalLogs} 筆（電話/LINE ${r.callsAndLine}、面談/拜訪 ${r.visits}、屋主回報 ${r.ownerReports}）`,
-    `・買方帶看：${r.viewings} 組｜出價斡旋：${r.offersCount} 筆｜案件調價：${r.priceChangesCount} 次`,
-    `・寄出開發信：${r.lettersSent} 封（回電 ${r.lettersReplied} 封，回電率 ${r.letterReplyRate}%）`,
-    `・完成待辦提醒：${r.remindersCompletedCount} 筆（期間尚待執行 ${r.remindersOpenInRangeCount} 筆）`,
-    ``,
-    `二、新增建檔與成交推進`,
-    `・新增開發單：${r.newDevCases} 筆｜開發簽回：${r.promotedDevs} 件`,
-    `・新增庫存房源：個人 ${r.newListingsPersonal} 筆（總計含公司／配案 ${r.newListings} 筆）`,
-    `・新增買方需求：${r.newDemands} 筆｜新增人脈：${r.newContacts} 位｜新房屋主檔：${r.newHouses} 筆`,
-    `・期間成交件數：${r.closedCount} 件（實計成交總額 ${r.closedVolume} 萬${r.missingClosedPriceCount > 0 ? `；另有 ${r.missingClosedPriceCount} 件待補成交價，未計入總額` : ''}）`,
+    `一、期間重心分佈（共 ${totalAct} 項有效推進）`,
   ];
-  if (r.timeline.length) {
-    lines.push('', `三、期間重要工作明細（共 ${r.timeline.length} 筆）`);
-    r.timeline.slice(0, 30).forEach((t) => {
-      lines.push(`[${t.date}] 【${t.badge}】 ${t.title}${t.detail ? ` — ${t.detail}` : ''}`);
+
+  // 各戰場精簡摘要（只列非零明細，零項直接標記提醒）
+  const devBits = [];
+  if (r.newDevCases > 0) devBits.push(`新開發 ${r.newDevCases}`);
+  if (r.lettersSent > 0) devBits.push(`開發信 ${r.lettersSent}（回電 ${r.lettersReplied}）`);
+  if (r.scoutLinkedCount > 0) devBits.push(`掃街轉入 ${r.scoutLinkedCount}`);
+  if (r.scoutNotesCount > 0) devBits.push(`現場脈絡 ${r.scoutNotesCount}`);
+  if (r.promotedDevs > 0) devBits.push(`簽回 ${r.promotedDevs}`);
+  lines.push(`・開發與掃街：${pc.dev} 項${pc.dev === 0 ? '（⚠ 本期無新案源推進）' : (devBits.length ? `（${devBits.join('、')}）` : '')}`);
+
+  const invBits = [];
+  if (r.newListingsPersonal > 0) invBits.push(`新個人委託 ${r.newListingsPersonal}`);
+  if (r.priceChangesCount > 0) invBits.push(`個人調價 ${r.priceChangesCount}`);
+  if (r.ownerReports > 0) invBits.push(`屋主回報 ${r.ownerReports}`);
+  if (r.closedCount > 0) invBits.push(`個人成交 ${r.closedCount} 件 / ${r.closedVolume}萬${r.missingClosedPriceCount > 0 ? `（另有 ${r.missingClosedPriceCount} 件待補價）` : ''}`);
+  lines.push(`・個人庫存經營：${pc.inventory} 項${pc.inventory === 0 ? '（⚠ 本期無庫存經營紀錄）' : (invBits.length ? `（${invBits.join('、')}）` : '')}`);
+
+  const buyBits = [];
+  if (r.newDemands > 0) buyBits.push(`新自客需求 ${r.newDemands}`);
+  if (r.viewings > 0) buyBits.push(`帶看 ${r.viewings} 組`);
+  if (r.offersCount > 0) buyBits.push(`出價斡旋 ${r.offersCount} 筆`);
+  lines.push(`・買方與帶看：${pc.buyer} 項${pc.buyer === 0 ? '（⚠ 本期無帶看／買方推進）' : (buyBits.length ? `（${buyBits.join('、')}）` : '')}`);
+
+  const relBits = [];
+  if (r.callsAndLine > 0) relBits.push(`電話/LINE ${r.callsAndLine}`);
+  if (r.visits > 0) relBits.push(`拜訪 ${r.visits}`);
+  if (r.newContacts > 0) relBits.push(`新人脈 ${r.newContacts}`);
+  if (r.newCommunities > 0) relBits.push(`新單位 ${r.newCommunities}`);
+  if (r.remindersCompletedCount > 0) relBits.push(`完成待辦 ${r.remindersCompletedCount}`);
+  lines.push(`・關係與深耕：${pc.relation} 項${pc.relation === 0 ? '（⚠ 本期無關係維繫紀錄）' : (relBits.length ? `（${relBits.join('、')}）` : '')}`);
+
+  // 二、個人行動明細（依戰場分組，隱藏空戰場）
+  if (totalAct > 0) {
+    lines.push('', `二、個人行動明細（共 ${totalAct} 筆，依戰場分組）`);
+    let shownCount = 0;
+    REPORT_PILLAR_META.forEach((meta) => {
+      const items = (r.byPillar && r.byPillar[meta.key]) || [];
+      if (!items.length) return;
+      lines.push(`【${meta.label}（${items.length}）】`);
+      items.slice(0, 15).forEach((t) => {
+        if (shownCount >= 40) return;
+        lines.push(`・[${t.date}] 【${t.badge}】 ${t.title}${t.detail ? ` — ${t.detail}` : ''}`);
+        shownCount++;
+      });
     });
-    if (r.timeline.length > 30) lines.push(`...其餘 ${r.timeline.length - 30} 筆請匯出 CSV 檢視`);
+    if (totalAct > shownCount) lines.push(`...其餘 ${totalAct - shownCount} 筆請匯出 CSV 檢視`);
+  } else {
+    lines.push('', `二、個人行動明細`, `・此期間尚無個人行動紀錄。`);
   }
+
+  // 三、下週工作修正線索（僅掃描個人案件）
+  lines.push('', `三、下週工作修正線索（僅掃描個人案件）`);
+  if (Array.isArray(r.clues) && r.clues.length > 0) {
+    r.clues.forEach((c) => {
+      lines.push(`・【${c.tag}】${c.text}`);
+    });
+  } else {
+    lines.push(`・✓ 個人重點案件、委託到期與提醒皆正常推進，無明顯斷鏈。`);
+  }
+
   return lines.join('\n');
 }
 
 function formatWorkReportCsv(r) {
   const escCsv = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = [['日期', '類別', '對象/案件', '內容明細']];
-  r.timeline.forEach((t) => rows.push([t.date, t.badge, t.title, t.detail]));
+  const pillarName = (k) => REPORT_PILLAR_META.find((m) => m.key === k)?.label || '其他';
+  const rows = [['日期', '戰場分類', '類別', '對象/案件', '內容明細']];
+  (r.timeline || []).forEach((t) => rows.push([t.date, pillarName(t.pillar), t.badge, t.title, t.detail]));
   return '\uFEFF' + rows.map((row) => row.map(escCsv).join(',')).join('\r\n');
 }
 
@@ -218,17 +688,35 @@ function openWorkReportModal() {
   let endDate = todayStr();
   let activePreset = '7d';
   let includeSystem = false;
+  let activePillar = 'all';
 
   function renderBody() {
     const r = computeWorkReport(startDate, endDate, { includeSystem });
-    const maxBar = Math.max(1, ...r.byType.map((x) => x.count));
     const presetBtn = (key, label) => `<button type="button" data-rp-preset="${key}" class="px-2.5 py-1 rounded-full text-xs font-semibold ${activePreset === key ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)] hover:border-[var(--primary)]'}">${label}</button>`;
+    const shownTimeline = activePillar === 'all' ? r.timeline : (r.byPillar[activePillar] || []);
+    const pillarBadgeLabel = (k) => REPORT_PILLAR_META.find((m) => m.key === k)?.label || '';
+
+    const personalChips = [
+      r.newListingsPersonal > 0 ? `<span class="px-2 py-0.5 rounded-full tint-success font-bold">個人新委託 ${r.newListingsPersonal}</span>` : '',
+      r.newDevCases > 0 ? `<span class="px-2 py-0.5 rounded-full tint-primary font-semibold">新開發 ${r.newDevCases}${r.promotedDevs > 0 ? `（簽回 ${r.promotedDevs}）` : ''}</span>` : '',
+      r.lettersSent > 0 ? `<span class="px-2 py-0.5 rounded-full tint-muted font-semibold">開發信 ${r.lettersSent}（回電 ${r.lettersReplied}）</span>` : '',
+      r.scoutLinkedCount > 0 ? `<span class="px-2 py-0.5 rounded-full tint-primary font-semibold">掃街轉入 ${r.scoutLinkedCount}</span>` : '',
+      r.priceChangesCount > 0 ? `<span class="px-2 py-0.5 rounded-full tint-warning font-semibold">個人調價 ${r.priceChangesCount}</span>` : '',
+      r.newDemands > 0 ? `<span class="px-2 py-0.5 rounded-full tint-primary font-semibold">新自客需求 ${r.newDemands}</span>` : '',
+      r.newContacts > 0 ? `<span class="px-2 py-0.5 rounded-full tint-muted font-semibold">新人脈 ${r.newContacts}</span>` : '',
+      r.newCommunities > 0 ? `<span class="px-2 py-0.5 rounded-full tint-muted font-semibold">新單位 ${r.newCommunities}</span>` : '',
+      r.closedCount > 0 ? `<span class="px-2 py-0.5 rounded-full tint-success font-bold">個人成交 ${r.closedCount} 件（${r.closedVolume}萬）</span>` : '',
+      r.missingClosedPriceCount > 0 ? `<span class="px-2 py-0.5 rounded-full tint-warning font-bold">待補成交價 ${r.missingClosedPriceCount} 件</span>` : '',
+    ].filter(Boolean);
 
     openModal(`
       <div class="space-y-4">
-        <div class="flex items-center justify-between">
-          <h3 class="font-bold text-base">📊 工作情況報表（依日期區間統計）</h3>
-          <button id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)]">✕</button>
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h3 class="font-bold text-base">📊 個人工作複盤報表</h3>
+            <div class="text-[11px] text-[var(--muted-foreground)]">專注本人實際工作，已排除公司案／配案總表變動</div>
+          </div>
+          <button id="m-close" class="w-7 h-7 rounded-full hover:bg-[var(--background)] shrink-0">✕</button>
         </div>
 
         <!-- Date Picker Controls -->
@@ -251,74 +739,52 @@ function openWorkReportModal() {
           </div>
           <label class="inline-flex items-center gap-2 text-xs text-[var(--muted-foreground)] cursor-pointer select-none pt-0.5">
             <input id="rp-inc-sys" type="checkbox" class="accent-[var(--primary)]" ${includeSystem ? 'checked' : ''} />
-            <span>包含系統自動同步／狀態異動紀錄${!includeSystem && r.systemLogsInRangeCount > 0 ? `（目前已排除 ${r.systemLogsInRangeCount} 筆系統雜訊）` : ''}</span>
+            <span>包含個人系統狀態異動紀錄${!includeSystem && r.systemLogsInRangeCount > 0 ? `（目前已排除 ${r.systemLogsInRangeCount} 筆系統紀錄）` : ''}</span>
           </label>
         </div>
 
-        <!-- 4 KPI Cards -->
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <div class="p-3 rounded-xl border border-primary-soft bg-[var(--primary-light)]/50">
-            <div class="text-xs text-[var(--muted-foreground)]">總互動紀錄</div>
-            <div class="text-xl font-extrabold text-[var(--primary)] mt-0.5">${r.totalLogs} <span class="text-xs font-normal">筆</span></div>
-            <div class="text-[11px] text-[var(--muted-foreground)] mt-0.5">電話/LINE ${r.callsAndLine} · 拜訪 ${r.visits}</div>
-          </div>
-          <div class="p-3 rounded-xl border border-[var(--border)] bg-[var(--card)]">
-            <div class="text-xs text-[var(--muted-foreground)]">帶看 ／ 斡旋</div>
-            <div class="text-xl font-extrabold text-[var(--foreground)] mt-0.5">${r.viewings} <span class="text-xs font-normal text-[var(--muted-foreground)]">/</span> ${r.offersCount}</div>
-            <div class="text-[11px] text-[var(--muted-foreground)] mt-0.5">調價 ${r.priceChangesCount} 次 · 成交 ${r.closedCount} 件</div>
-          </div>
-          <div class="p-3 rounded-xl border border-[var(--border)] bg-[var(--card)]">
-            <div class="text-xs text-[var(--muted-foreground)]">開發信 ／ 回電率</div>
-            <div class="text-xl font-extrabold text-[#3f6d1e] mt-0.5">${r.lettersSent} <span class="text-xs font-normal">封</span></div>
-            <div class="text-[11px] text-[var(--muted-foreground)] mt-0.5">回電 ${r.lettersReplied} 封（${r.letterReplyRate}%）</div>
-          </div>
-          <div class="p-3 rounded-xl border border-[var(--border)] bg-[var(--card)]">
-            <div class="text-xs text-[var(--muted-foreground)]">完成待辦提醒</div>
-            <div class="text-xl font-extrabold text-[var(--primary)] mt-0.5">${r.remindersCompletedCount} <span class="text-xs font-normal">筆</span></div>
-            <div class="text-[11px] text-[var(--muted-foreground)] mt-0.5">期間待辦尚有 ${r.remindersOpenInRangeCount} 筆</div>
-          </div>
-        </div>
-
-        <!-- New Entities Summary -->
-        <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <span class="px-2 py-0.5 rounded-full tint-success font-bold">個人新庫存 ${r.newListingsPersonal} 筆</span>
-          <span class="text-[var(--muted-foreground)]">全部新庫存 <b>${r.newListings}</b></span>
-          <span>新開發 <b>${r.newDevCases}</b>（簽回 <b>${r.promotedDevs}</b>）</span>
-          <span>新買方 <b>${r.newDemands}</b></span>
-          <span>新人脈 <b>${r.newContacts}</b></span>
-          <span>新房屋 <b>${r.newHouses}</b></span>
-          ${r.closedCount > 0 ? `<span class="text-[var(--primary)] font-bold">實計成交 ${r.closedVolume} 萬</span>` : ''}
-          ${r.missingClosedPriceCount > 0 ? `<span class="px-2 py-0.5 rounded-full tint-warning font-bold">待補成交價 ${r.missingClosedPriceCount} 件（未計入總額）</span>` : ''}
-        </div>
-
-        <!-- Activity Type Breakdown Bars -->
-        <div class="space-y-1.5">
-          <div class="text-xs font-bold text-[var(--foreground)]">互動類型分布${includeSystem ? '（含系統）' : '（僅實際作業）'}</div>
-          ${r.byType.length === 0 ? `<div class="text-xs text-[var(--muted-foreground)] py-2">此日期區間尚無個人互動紀錄。</div>` : r.byType.map((b) => `
-            <div class="flex items-center gap-2 text-xs">
-              <div class="w-28 shrink-0 truncate text-[var(--muted-foreground)]">${esc(b.type)}</div>
-              <div class="flex-1 h-2.5 rounded-full bg-[var(--background)] overflow-hidden border border-[var(--card-border)]">
-                <div class="h-full rounded-full" style="width:${Math.max(8, Math.round((b.count / maxBar) * 100))}%; background:linear-gradient(90deg, var(--primary), var(--accent));"></div>
-              </div>
-              <div class="w-8 text-right font-bold text-[var(--foreground)]">${b.count}</div>
-            </div>
-          `).join('')}
-        </div>
-
-        <!-- Period Detail Timeline -->
+        <!-- 一、四大戰場重心分佈（點擊可切換下方明細篩選） -->
         <div class="space-y-1.5">
           <div class="flex items-center justify-between text-xs">
-            <span class="font-bold text-[var(--foreground)]">期間工作明細（${r.timeline.length} 筆）</span>
-            <span class="text-[var(--muted-foreground)]">${esc(r.startDate)} ～ ${esc(r.endDate)}</span>
+            <span class="font-bold text-[var(--foreground)]">一、期間重心分佈（共 ${r.totalActions} 項推進）</span>
+            ${activePillar !== 'all' ? `<button type="button" data-rp-pillar="all" class="text-[var(--primary)] font-semibold hover:underline">顯示全部</button>` : ''}
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            ${REPORT_PILLAR_META.map((m) => {
+              const cnt = r.pillarCounts[m.key] || 0;
+              const isAct = activePillar === m.key;
+              return `
+                <button type="button" data-rp-pillar="${m.key}" class="text-left p-2.5 rounded-xl border transition ${isAct ? 'border-[var(--primary)] ring-1 ring-[var(--primary)] bg-[var(--primary-light)]/60' : (cnt === 0 ? 'border-dashed border-[var(--border)] bg-[var(--background)] opacity-80' : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]')}">
+                  <div class="text-[11px] font-semibold text-[var(--muted-foreground)]">${m.icon} ${m.label}</div>
+                  <div class="text-xl font-extrabold mt-0.5 ${cnt > 0 ? 'text-[var(--primary)]' : 'text-[var(--muted-foreground)]'}">${cnt} <span class="text-xs font-normal">項</span></div>
+                  <div class="text-[10px] mt-0.5 ${cnt === 0 ? 'text-[var(--warning)] font-semibold' : 'text-[var(--muted-foreground)]'}">${cnt === 0 ? '本期無推進' : `${r.totalActions ? Math.round((cnt / r.totalActions) * 100) : 0}% 重心`}</div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+
+        ${personalChips.length ? `
+          <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs flex flex-wrap items-center gap-1.5">
+            ${personalChips.join('')}
+          </div>
+        ` : ''}
+
+        <!-- 二、個人行動明細 -->
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-bold text-[var(--foreground)]">二、個人行動明細${activePillar !== 'all' ? `・${pillarBadgeLabel(activePillar)}` : ''}（${shownTimeline.length} 筆）</span>
+            <span class="text-[var(--muted-foreground)] tabular-nums">${esc(r.startDate)} ～ ${esc(r.endDate)}</span>
           </div>
           <div class="max-h-52 overflow-y-auto space-y-1.5 pr-0.5">
-            ${r.timeline.length === 0 ? `<div class="text-xs text-center text-[var(--muted-foreground)] py-4 border border-dashed border-[var(--border)] rounded-xl">所選日期區間內沒有實際工作紀錄，試試切換成「本月」或「近 7 天」。</div>` : r.timeline.map((t) => `
+            ${shownTimeline.length === 0 ? `<div class="text-xs text-center text-[var(--muted-foreground)] py-4 border border-dashed border-[var(--border)] rounded-xl">此篩選區間內沒有個人實際工作紀錄。</div>` : shownTimeline.map((t) => `
               <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--card-border)] text-xs space-y-0.5">
                 <div class="flex items-center justify-between gap-2">
                   <span class="font-bold text-[var(--foreground)] truncate">${esc(t.title)}</span>
                   <div class="flex items-center gap-1.5 shrink-0">
+                    <span class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold tint-muted">${esc(pillarBadgeLabel(t.pillar))}</span>
                     <span class="px-1.5 py-0.5 rounded-md text-[11px] font-semibold ${t.isSystem ? 'tint-muted' : 'tint-primary'}">${esc(t.badge)}</span>
-                    <span class="text-[var(--muted-foreground)]">${esc(t.date)}</span>
+                    <span class="text-[var(--muted-foreground)] tabular-nums">${esc(t.date)}</span>
                   </div>
                 </div>
                 ${t.detail ? `<div class="text-[var(--muted-foreground)] leading-relaxed">${esc(t.detail)}</div>` : ''}
@@ -327,10 +793,26 @@ function openWorkReportModal() {
           </div>
         </div>
 
+        <!-- 三、下週工作修正線索（僅掃描個人案件） -->
+        <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2 text-xs">
+          <div class="font-bold text-[var(--foreground)]">三、下週工作修正線索（僅掃描個人案件）</div>
+          ${r.clues.length === 0 ? `
+            <div class="text-[var(--success)] font-semibold">✓ 目前個人重點案件、委託到期與提醒皆正常推進，無明顯斷鏈。</div>
+          ` : `
+            <div class="space-y-1.5">
+              ${r.clues.map((c) => `
+                <div class="p-2 rounded-lg ${c.level === 'warn' ? 'tint-warning border border-warning-soft' : 'bg-[var(--card)] border border-[var(--card-border)]'} leading-relaxed">
+                  <span class="font-bold mr-1">【${esc(c.tag)}】</span>${esc(c.text)}
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+
         <!-- Export & Presentation Share Actions -->
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-          <button type="button" id="rp-share-pres" class="py-2.5 rounded-xl text-xs font-bold btn-primary">📽 產生簡報分享連結</button>
-          <button type="button" id="rp-copy-txt" class="py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft">📋 複製文字報表</button>
+          <button type="button" id="rp-copy-txt" class="py-2.5 rounded-xl text-xs font-bold btn-primary">📋 複製複盤報表（LINE／AI）</button>
+          <button type="button" id="rp-share-pres" class="py-2.5 rounded-xl text-xs font-bold tint-primary border border-primary-soft">📽 產生簡報分享連結</button>
           <button type="button" id="rp-export-csv" class="py-2.5 rounded-xl text-xs font-bold tint-success border border-primary-soft">📥 匯出 CSV 明細</button>
         </div>
       </div>
@@ -348,6 +830,13 @@ function openWorkReportModal() {
         renderBody();
       };
     });
+    document.querySelectorAll('[data-rp-pillar]').forEach((b) => {
+      b.onclick = () => {
+        const k = b.dataset.rpPillar;
+        activePillar = (activePillar === k && k !== 'all') ? 'all' : k;
+        renderBody();
+      };
+    });
     document.getElementById('rp-start').onchange = (e) => { startDate = e.target.value || startDate; activePreset = 'custom'; renderBody(); };
     document.getElementById('rp-end').onchange = (e) => { endDate = e.target.value || endDate; activePreset = 'custom'; renderBody(); };
     document.getElementById('rp-inc-sys').onchange = (e) => { includeSystem = e.target.checked; renderBody(); };
@@ -355,16 +844,16 @@ function openWorkReportModal() {
     document.getElementById('rp-copy-txt').onclick = () => {
       const txt = formatWorkReportText(r);
       navigator.clipboard?.writeText(txt).catch(() => {});
-      showToast('已複製工作情況文字報表（可直接貼上 LINE）');
+      showToast('已複製個人工作複盤報表（可直接貼上 LINE 或 AI）');
     };
     document.getElementById('rp-export-csv').onclick = () => {
       const csv = formatWorkReportCsv(r);
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `C.C.LIN_工作情況報表_${r.startDate}_至_${r.endDate}.csv`;
+      a.download = `C.C.LIN_個人工作複盤報表_${r.startDate}_至_${r.endDate}.csv`;
       a.click();
-      showToast('已匯出 CSV 工作明細報表');
+      showToast('已匯出 CSV 個人工作明細');
     };
   }
 
@@ -772,15 +1261,34 @@ function renderPresentationSlide(root, shareObj, allowExit) {
           </div>
         </div>
 
+        ${rep.pillarCounts ? `
+          <div class="card p-4 sm:p-5">
+            <div class="text-sm font-bold mb-3">期間個人重心分佈（共 ${Number(rep.totalActions) || 0} 項有效推進）</div>
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 text-center">
+              ${REPORT_PILLAR_META.map((m) => {
+                const cnt = Number(rep.pillarCounts[m.key]) || 0;
+                const total = Number(rep.totalActions) || 0;
+                return `
+                  <div class="p-3 rounded-xl ${cnt > 0 ? 'bg-[var(--primary-light)]/50 border border-primary-soft' : 'bg-[var(--background)] border border-dashed border-[var(--border)]'}">
+                    <div class="text-xs font-semibold text-[var(--muted-foreground)]">${m.icon} ${m.label}</div>
+                    <div class="text-2xl font-extrabold ${cnt > 0 ? 'text-[var(--primary)]' : 'text-[var(--muted-foreground)]'} mt-0.5">${cnt}<span class="text-xs font-normal ml-0.5">項</span></div>
+                    <div class="text-[11px] ${cnt === 0 ? 'text-[var(--warning)] font-semibold' : 'text-[var(--muted-foreground)]'} mt-0.5">${cnt === 0 ? '本期無推進' : `${total ? Math.round((cnt / total) * 100) : 0}% 重心`}</div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        ` : ''}
+
         <div class="card p-4 sm:p-5">
-          <div class="text-sm font-bold mb-3">期間案源與開發成果</div>
+          <div class="text-sm font-bold mb-3">期間個人案源與開發成果</div>
           <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-center">
             <div class="p-3 rounded-xl bg-[var(--primary-light)]/60">
-              <div class="text-xs text-[var(--muted-foreground)]">個人新庫存</div>
+              <div class="text-xs text-[var(--muted-foreground)]">個人新委託</div>
               <div class="text-xl font-extrabold text-[var(--primary)] mt-0.5">${Number(rep.newListingsPersonal) || 0}</div>
             </div>
             <div class="p-3 rounded-xl bg-[var(--background)]">
-              <div class="text-xs text-[var(--muted-foreground)]">新開發案</div>
+              <div class="text-xs text-[var(--muted-foreground)]">新開發單</div>
               <div class="text-xl font-extrabold mt-0.5">${Number(rep.newDevCases) || 0}</div>
             </div>
             <div class="p-3 rounded-xl bg-[var(--background)]">
@@ -788,7 +1296,7 @@ function renderPresentationSlide(root, shareObj, allowExit) {
               <div class="text-xl font-extrabold text-[#3f6d1e] mt-0.5">${Number(rep.promotedDevs) || 0}</div>
             </div>
             <div class="p-3 rounded-xl bg-[var(--background)]">
-              <div class="text-xs text-[var(--muted-foreground)]">新買方需求</div>
+              <div class="text-xs text-[var(--muted-foreground)]">新自客需求</div>
               <div class="text-xl font-extrabold mt-0.5">${Number(rep.newDemands) || 0}</div>
             </div>
             <div class="p-3 rounded-xl bg-[var(--background)]">
@@ -796,7 +1304,7 @@ function renderPresentationSlide(root, shareObj, allowExit) {
               <div class="text-xl font-extrabold mt-0.5">${Number(rep.newContacts) || 0}</div>
             </div>
             <div class="p-3 rounded-xl bg-[var(--background)]">
-              <div class="text-xs text-[var(--muted-foreground)]">期間成交額</div>
+              <div class="text-xs text-[var(--muted-foreground)]">個人成交額</div>
               <div class="text-xl font-extrabold text-[var(--primary)] mt-0.5">${Number(rep.closedVolume) || 0}<span class="text-xs font-normal ml-0.5">萬</span></div>
               ${Number(rep.missingClosedPriceCount) > 0 ? `<div class="text-[11px] font-semibold text-amber-700 mt-0.5">待補成交價 ${Number(rep.missingClosedPriceCount)} 件（未計入）</div>` : ''}
             </div>

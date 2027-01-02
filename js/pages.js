@@ -1,16 +1,8 @@
 // C.C.LIN.房仲作業系統 v2.0.0 — 核心分頁（銷售、開發／掃街／經營／市調與分享、關係）、統一 01~04 模塊與六大編號體系
 
 function renderFutureModuleStub() {
-  return `
-    <section class="pt-4 border-t border-[var(--card-border)]">
-      <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--background)] border border-dashed border-[var(--border)] text-[11px] text-[var(--muted-foreground)]">
-        <div class="flex items-center gap-2">
-          <span class="px-2 py-0.5 rounded-md font-bold tint-muted">04｜未來擴充模塊</span>
-          <span>預留區</span>
-        </div>
-      </div>
-    </section>
-  `;
+  // v2.0.0：保留 04 擴充模塊接口，現階段暫不於畫面顯示空白預留區
+  return '';
 }
 
 function formatEntityTimestamps(item) {
@@ -230,6 +222,7 @@ function renderListingPanel() {
     const fullAddr = `${h?.city || ''}${h?.district || ''}${h?.addressRaw || ''}`;
     return matchMultiKeywords([
       l.code,
+      l.title,
       h?.code,
       h?.tempCode,
       h?.title,
@@ -260,6 +253,17 @@ function renderListingPanel() {
   const sel = getListing(ui.selectedListingId) || filtered[0] || null;
   const selHouse = sel ? getHouse(sel.houseId) : null;
   const selHouseCode = selHouse && typeof getHouseDisplayCode === 'function' ? getHouseDisplayCode(selHouse) : (selHouse?.code || '');
+  const selDisplayTitle = sel
+    ? (typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(sel, selHouse) : (selHouse?.title || getHouseDisplayTitle(selHouse)))
+    : '';
+  const siblingListings = selHouse
+    ? db.listings
+        .filter((l) => l.houseId === selHouse.id && !['已成交', '撤案下架', '已下架'].includes(l.status))
+        .sort((a, b) => (Number(a.priceAsk || 0) || Infinity) - (Number(b.priceAsk || 0) || Infinity))
+    : [];
+  const siblingMinPrice = siblingListings.length
+    ? Math.min(...siblingListings.map((l) => Number(l.priceAsk || 0)).filter((p) => p > 0))
+    : 0;
   const selComm = selHouse?.communityId ? getComm(selHouse.communityId) : null;
   const selLinkedDev = selHouse ? db.devCases.find((d) => d.houseId === selHouse.id) : null;
   const phList = sel ? db.priceHistory.filter((p) => p.listingId === sel.id).sort((a, b) => b.changedAt.localeCompare(a.changedAt)) : [];
@@ -277,7 +281,7 @@ function renderListingPanel() {
         <div class="list-sticky-head shrink-0 -mx-3 px-3 sm:-mx-5 sm:px-5 md:mx-0 md:px-0 -mt-1.5 md:mt-0 pt-1.5 md:pt-0 pb-2 space-y-2 border-b border-[var(--card-border)]">
           ${renderSalesSubBar('listing')}
           <div class="flex items-center gap-1.5">
-            <input id="search-sales" type="search" value="${esc(ui.searchSales)}" placeholder="編號 / 關鍵字  空白分隔..." class="flex-1 min-w-0 bg-[var(--card)]" />
+            <input id="search-sales" type="search" value="${esc(ui.searchSales)}" placeholder="編號 / 關鍵字（空白且 +或 -排除）" class="flex-1 min-w-0 bg-[var(--card)]" />
             <button type="button" data-act="toggle-listing-filter" class="px-2.5 py-2 rounded-lg text-xs font-bold shrink-0 whitespace-nowrap border ${advFilterCount > 0 || ui.listingFilterOpen ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]' : 'bg-[var(--card)] border-[var(--border)] text-[var(--foreground)] hover:border-[var(--primary)]'}">篩選${advFilterCount > 0 ? ` (${advFilterCount})` : ''}</button>
           </div>
           ${ui.listingFilterOpen ? `
@@ -314,6 +318,7 @@ function renderListingPanel() {
           ${filtered.map((l) => {
             const h = getHouse(l.houseId);
             const active = sel?.id === l.id;
+            const cardTitle = typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(l, h) : (h?.title || l.houseId);
             return `
               <button data-act="sel-listing" data-id="${l.id}" class="w-full text-left bg-[var(--card)] border rounded-xl p-3 space-y-1 transition ${active ? 'border-[var(--primary)] ring-1 ring-[var(--primary)]' : 'border-[var(--border)] card-hover'}">
                 <div class="flex items-center justify-between gap-2">
@@ -323,7 +328,7 @@ function renderListingPanel() {
                   </div>
                   <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${LISTING_ST_CLS[l.status]} shrink-0">${l.status}</span>
                 </div>
-                <div class="font-bold text-sm truncate">${esc(h?.title || l.houseId)}</div>
+                <div class="font-bold text-sm truncate">${esc(cardTitle)}</div>
                 <div class="text-xs text-[var(--muted-foreground)] flex flex-wrap gap-x-2">
                   <span class="font-bold text-[var(--foreground)]">${l.priceAsk} 萬</span>
                   <span>${calcUnitPrice(l.priceAsk, h?.pingTotal)}</span>
@@ -344,7 +349,6 @@ function renderListingPanel() {
               <div class="flex flex-wrap gap-1.5 ml-auto">
                 <button data-act="open-share-preview" data-id="${sel.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] hover:border-[var(--primary)]">配案分享預覽</button>
                 <button data-act="open-price-change" data-id="${sel.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold tint-primary">調價紀錄</button>
-                <button data-act="quick-log" data-type="listing" data-id="${sel.id}" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">＋ 互動</button>
                 <button data-act="open-del-entity" data-type="listing" data-id="${sel.id}" class="px-2.5 py-1.5 text-xs font-semibold btn-danger-outline">刪除</button>
               </div>
             </div>
@@ -363,6 +367,21 @@ function renderListingPanel() {
                 ${formatEntityTimestamps(sel) ? `<span class="text-[11px] text-[var(--muted-foreground)] tabular-nums">${esc(formatEntityTimestamps(sel))}</span>` : ''}
               </div>
 
+              ${siblingListings.length >= 2 ? `
+                <div class="p-2.5 rounded-xl tint-warning border border-warning-soft text-xs space-y-1.5">
+                  <div class="font-bold text-[var(--warning)]">⚠ 同屋重複接案（共 ${siblingListings.length} 筆在售${siblingMinPrice > 0 && isFinite(siblingMinPrice) ? `・最低開價 ${siblingMinPrice} 萬` : ''}）</div>
+                  <div class="flex flex-wrap gap-1.5">
+                    ${siblingListings.map((sib) => {
+                      const isCur = sib.id === sel.id;
+                      const sibTitle = typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(sib, selHouse) : (sib.title || sib.code || sib.id);
+                      return isCur
+                        ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--foreground)] text-[var(--background)] font-bold text-[11px]">${sib.code ? `@${esc(sib.code)} ` : ''}${sib.priceAsk || 0}萬（目前）</span>`
+                        : `<button type="button" data-act="jump-entity" data-type="listing" data-id="${sib.id}" title="${esc(sibTitle)}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--card)] border border-warning-soft text-[var(--foreground)] font-semibold hover:border-[var(--primary)] hover:text-[var(--primary)] text-[11px]">${sib.code ? `@${esc(sib.code)} ` : ''}${esc(sibTitle)} · ${sib.priceAsk || 0}萬 →</button>`;
+                    }).join('')}
+                  </div>
+                </div>
+              ` : ''}
+
               <!-- 物件主檔摘要（唯讀預帶） -->
               <div class="p-3 rounded-xl bg-[var(--primary-light)]/45 border border-primary-soft flex flex-wrap items-center justify-between gap-2">
                 <div class="min-w-0">
@@ -370,7 +389,7 @@ function renderListingPanel() {
                     <span class="text-[11px] font-bold text-[var(--primary)]">🏠 物件主檔摘要</span>
                     ${selHouseCode ? `<span class="px-1.5 py-0.5 rounded font-mono text-[11px] font-bold bg-[var(--card)] border border-primary-soft text-[var(--primary)]">${esc(selHouseCode)}</span>` : ''}
                   </div>
-                  <div class="text-base font-bold text-[var(--foreground)] mt-0.5">${esc(selHouse?.title || getHouseDisplayTitle(selHouse))}</div>
+                  <div class="text-base font-bold text-[var(--foreground)] mt-0.5">${esc(selDisplayTitle)}</div>
                   <div class="text-xs text-[var(--muted-foreground)] mt-0.5">
                     ${esc(selHouse?.city || '台北市')}${esc(selHouse?.district || '')} ${esc(selHouse?.addressRaw || '')} · ${esc(selHouse?.buildingType || '')} · 權狀 ${selHouse?.pingTotal || 0} 坪（主建 ${selHouse?.pingMain || 0} 坪）${toNullableNumber(selHouse?.rooms) !== null ? ` · ${selHouse.rooms}房` : ''}${toNullableNumber(selHouse?.floor) !== null ? ` · ${selHouse.floor}F${toNullableNumber(selHouse?.floorTotal) !== null ? `/${selHouse.floorTotal}F` : ''}` : ''}${selHouse?.hasElevator ? ` · ${selHouse.hasElevator === '有' ? '有電梯' : '無電梯'}` : ''}${calcHouseAge(selHouse?.builtDate) !== null ? ` · 屋齡約 ${calcHouseAge(selHouse.builtDate)} 年` : ''} · ${selHouse?.parkingType || '無'}車位
                   </div>
@@ -478,79 +497,83 @@ function renderListingPanel() {
               </div>
             </section>
 
-            <!-- 02｜關聯（固定原始序號：1. 社區單位 / 3. 產權屋主 / 4. 相關人脈） -->
-            <section class="pt-4 border-t border-[var(--card-border)] space-y-3 text-xs">
-              <div class="flex items-center gap-2">
-                <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">02｜關聯</span>
-                <span class="text-[var(--muted-foreground)]">1. 社區單位 · 3. 產權屋主 · 4. 相關人脈</span>
-              </div>
-
-              <!-- 1. 社區單位 -->
-              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-                <div class="min-w-0">
-                  <div class="font-bold text-[var(--foreground)]">1. 社區單位</div>
-                  ${selComm ? `
-                    <div class="text-[var(--muted-foreground)] mt-0.5">${selComm.code ? `<span class="font-mono text-[var(--primary)] font-bold mr-1">${esc(selComm.code)}</span>` : ''}${esc(selComm.title)}${selComm.entityType ? `（${esc(selComm.entityType)}）` : ''}${selComm.district ? ` · ${esc(selComm.district)}` : ''}</div>
-                  ` : `<div class="text-[var(--muted-foreground)] mt-0.5">尚未設定所屬單位，可於物件主檔指定。</div>`}
+            <!-- 02｜關聯（預設縮列・固定原始序號：1. 社區單位 / 3. 產權屋主 / 4. 相關人脈） -->
+            <details class="pt-4 border-t border-[var(--card-border)] group text-xs">
+              <summary class="flex items-center justify-between gap-2 cursor-pointer select-none list-none py-1">
+                <div class="flex flex-wrap items-center gap-2 min-w-0">
+                  <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary shrink-0">02｜關聯</span>
+                  <span class="text-[var(--muted-foreground)] truncate">單位 ${selComm ? 1 : 0} · 屋主 ${selOwners.length} · 窗口 ${(srcAgent || sel.source === '個人') ? 1 : 0} · 買方 ${listingMatches.length}</span>
                 </div>
-                ${selComm ? `<button type="button" data-act="jump-entity" data-type="community" data-id="${selComm.id}" class="px-2.5 py-1 rounded-lg font-semibold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0">前往單位頁 →</button>` : ''}
-              </div>
-
-              <!-- 3. 產權屋主 -->
-              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="font-bold text-[var(--foreground)]">3. 產權屋主（${selOwners.length}）</span>
-                  ${selHouse ? `<button type="button" data-act="open-add-owner" data-house="${selHouse.id}" class="text-[var(--primary)] font-semibold hover:underline">＋ 新增屋主</button>` : ''}
-                </div>
-                ${selOwners.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未連結產權屋主。</div>` : `
-                  <div class="space-y-1.5">
-                    ${selOwners.map(({ o, c }) => `
-                      <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
-                        <button type="button" data-act="jump-entity" data-type="contact" data-id="${c.id}" class="font-semibold text-[var(--primary)] hover:underline truncate">${c.code ? `<span class="font-mono mr-1">${esc(c.code)}</span>` : ''}${esc(c.name)}${o.relation ? `（${esc(o.relation)}）` : ''}</button>
-                        <span class="text-[11px] text-[var(--muted-foreground)] shrink-0">${esc(o.share || '')}</span>
-                      </div>
-                    `).join('')}
+                <span class="text-[11px] text-[var(--muted-foreground)] shrink-0 group-open:rotate-180 transition-transform">▾</span>
+              </summary>
+              <div class="mt-3 space-y-3">
+                <!-- 1. 社區單位 -->
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="font-bold text-[var(--foreground)]">1. 社區單位</div>
+                    ${selComm ? `
+                      <div class="text-[var(--muted-foreground)] mt-0.5">${selComm.code ? `<span class="font-mono text-[var(--primary)] font-bold mr-1">${esc(selComm.code)}</span>` : ''}${esc(selComm.title)}${selComm.entityType ? `（${esc(selComm.entityType)}）` : ''}${selComm.district ? ` · ${esc(selComm.district)}` : ''}</div>
+                    ` : `<div class="text-[var(--muted-foreground)] mt-0.5">尚未設定所屬單位，可於物件主檔指定。</div>`}
                   </div>
-                `}
-              </div>
+                  ${selComm ? `<button type="button" data-act="jump-entity" data-type="community" data-id="${selComm.id}" class="px-2.5 py-1 rounded-lg font-semibold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0">前往單位頁 →</button>` : ''}
+                </div>
 
-              <!-- 4. 相關人脈（承辦窗口 ＋ 買方對象） -->
-              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-3">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="font-bold text-[var(--foreground)]">4. 相關人脈（承辦窗口／買方對象）</span>
-                  <button type="button" data-act="go-sales-match" class="text-[var(--primary)] font-semibold hover:underline">查看配對 →</button>
-                </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div class="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] space-y-1.5">
-                    <div class="font-semibold text-[var(--foreground)]">🤝 承辦窗口</div>
-                    ${sel.source === '個人' ? `
-                      <div class="text-[var(--muted-foreground)]">目前為個人案，預設承辦人為本人。</div>
-                    ` : `
-                      <select data-bind="listings:${sel.id}:sourceRefId">
-                        <option value="">（尚未指定窗口）</option>
-                        ${db.contacts.map((c) => `<option value="${c.id}" ${sel.sourceRefId === c.id ? 'selected' : ''}>${c.code ? `[${c.code}] ` : ''}${esc(c.name)}</option>`).join('')}
-                      </select>
-                      ${srcAgent ? `<button type="button" data-act="jump-entity" data-type="contact" data-id="${srcAgent.id}" class="inline-flex items-center gap-1 text-[var(--primary)] font-semibold hover:underline">👤 查看 ${srcAgent.code ? `${esc(srcAgent.code)} ` : ''}${esc(srcAgent.name)} →</button>` : ''}
-                    `}
+                <!-- 3. 產權屋主 -->
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold text-[var(--foreground)]">3. 產權屋主（${selOwners.length}）</span>
+                    ${selHouse ? `<button type="button" data-act="open-add-owner" data-house="${selHouse.id}" class="text-[var(--primary)] font-semibold hover:underline">＋ 新增屋主</button>` : ''}
                   </div>
-                  <div class="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] space-y-1.5">
-                    <div class="font-semibold text-[var(--foreground)]">🎯 買方對象（${listingMatches.length}）</div>
-                    ${listingMatches.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚無已追蹤的買方對象（帶看進度統一記錄於 03｜歷史）。</div>` : `
-                      <div class="space-y-1">
-                        ${listingMatches.slice(0, 5).map((m) => {
-                          const dm = getDemand(m.demandId);
-                          const bc = dm ? getContact(dm.buyerContactId) : null;
-                          return `<div class="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[var(--background)]">
-                            ${bc ? `<button type="button" data-act="jump-entity" data-type="contact" data-id="${bc.id}" class="font-semibold text-[var(--primary)] hover:underline truncate">${bc.code ? `<span class="font-mono mr-1">${esc(bc.code)}</span>` : ''}${esc(bc.name)}${dm?.code ? ` (${esc(dm.code)})` : ''}</button>` : `<span class="truncate">買方</span>`}
-                            <span class="px-1.5 py-0.5 rounded tint-primary text-[11px] font-semibold shrink-0">${esc(m.stage)}</span>
-                          </div>`;
-                        }).join('')}
-                      </div>
-                    `}
+                  ${selOwners.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未連結產權屋主。</div>` : `
+                    <div class="space-y-1.5">
+                      ${selOwners.map(({ o, c }) => `
+                        <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
+                          <button type="button" data-act="jump-entity" data-type="contact" data-id="${c.id}" class="font-semibold text-[var(--primary)] hover:underline truncate">${c.code ? `<span class="font-mono mr-1">${esc(c.code)}</span>` : ''}${esc(c.name)}${o.relation ? `（${esc(o.relation)}）` : ''}</button>
+                          <span class="text-[11px] text-[var(--muted-foreground)] shrink-0">${esc(o.share || '')}</span>
+                        </div>
+                      `).join('')}
+                    </div>
+                  `}
+                </div>
+
+                <!-- 4. 相關人脈（承辦窗口 ＋ 買方對象） -->
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold text-[var(--foreground)]">4. 相關人脈（承辦窗口／買方對象）</span>
+                    <button type="button" data-act="go-sales-match" class="text-[var(--primary)] font-semibold hover:underline">查看配對 →</button>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div class="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] space-y-1.5">
+                      <div class="font-semibold text-[var(--foreground)]">🤝 承辦窗口</div>
+                      ${sel.source === '個人' ? `
+                        <div class="text-[var(--muted-foreground)]">目前為個人案，預設承辦人為本人。</div>
+                      ` : `
+                        <select data-bind="listings:${sel.id}:sourceRefId">
+                          <option value="">（尚未指定窗口）</option>
+                          ${db.contacts.map((c) => `<option value="${c.id}" ${sel.sourceRefId === c.id ? 'selected' : ''}>${c.code ? `[${c.code}] ` : ''}${esc(c.name)}</option>`).join('')}
+                        </select>
+                        ${srcAgent ? `<button type="button" data-act="jump-entity" data-type="contact" data-id="${srcAgent.id}" class="inline-flex items-center gap-1 text-[var(--primary)] font-semibold hover:underline">👤 查看 ${srcAgent.code ? `${esc(srcAgent.code)} ` : ''}${esc(srcAgent.name)} →</button>` : ''}
+                      `}
+                    </div>
+                    <div class="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] space-y-1.5">
+                      <div class="font-semibold text-[var(--foreground)]">🎯 買方對象（${listingMatches.length}）</div>
+                      ${listingMatches.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚無已追蹤的買方對象（帶看進度統一記錄於 03｜歷史）。</div>` : `
+                        <div class="space-y-1">
+                          ${listingMatches.slice(0, 5).map((m) => {
+                            const dm = getDemand(m.demandId);
+                            const bc = dm ? getContact(dm.buyerContactId) : null;
+                            return `<div class="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[var(--background)]">
+                              ${bc ? `<button type="button" data-act="jump-entity" data-type="contact" data-id="${bc.id}" class="font-semibold text-[var(--primary)] hover:underline truncate">${bc.code ? `<span class="font-mono mr-1">${esc(bc.code)}</span>` : ''}${esc(bc.name)}${dm?.code ? ` (${esc(dm.code)})` : ''}</button>` : `<span class="truncate">買方</span>`}
+                              <span class="px-1.5 py-0.5 rounded tint-primary text-[11px] font-semibold shrink-0">${esc(m.stage)}</span>
+                            </div>`;
+                          }).join('')}
+                        </div>
+                      `}
+                    </div>
                   </div>
                 </div>
               </div>
-            </section>
+            </details>
 
             <!-- 03｜歷史 -->
             ${renderActivityTimeline('listing', sel.id, sel.houseId)}
@@ -5462,7 +5485,7 @@ function renderScoutPanel() {
       <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-[68px] md:max-h-[calc(100vh-5.25rem)] flex flex-col gap-2 min-w-0 ${ui.mobileDetailOpen ? 'hidden md:flex' : 'flex'}">
         <div class="list-sticky-head shrink-0 -mx-3 px-3 sm:-mx-5 sm:px-5 md:mx-0 md:px-0 -mt-1.5 md:mt-0 pt-1.5 md:pt-0 pb-2 space-y-2 border-b border-[var(--card-border)] overflow-x-hidden">
           ${renderDevSubBar('scout')}
-          <input id="search-scout" type="text" placeholder="多關鍵字  空白分隔..." value="${esc(ui.scoutSearch || '')}" class="w-full" />
+          <input id="search-scout" type="text" placeholder="關鍵字（空白且 +或 -排除）" value="${esc(ui.scoutSearch || '')}" class="w-full" />
           <div id="scout-st-filter-bar" class="flex gap-1 overflow-x-auto no-scrollbar pb-0.5">
             ${SCOUT_STATUS_FILTERS.map((s) => {
               const active = (ui.scoutStatusFilter || '待轉入') === s;
@@ -5566,7 +5589,8 @@ function renderScoutPanel() {
                 }).join('')}
                 ${selMatches.activeListings.slice(0, 2).map((l) => {
                   const h = getHouse(l.houseId);
-                  return `<div>• 在售中案件：<button type="button" data-act="jump-entity" data-type="listing" data-id="${l.id}" class="font-bold text-[var(--primary)] hover:underline">${esc(getHouseDisplayTitle(h))}（${esc(l.source)}・${l.priceAsk}萬）</button></div>`;
+                  const lTitle = typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(l, h) : getHouseDisplayTitle(h);
+                  return `<div>• 在售中案件：<button type="button" data-act="jump-entity" data-type="listing" data-id="${l.id}" class="font-bold text-[var(--primary)] hover:underline">${esc(lTitle)}（${esc(l.source)}・${l.priceAsk}萬）</button></div>`;
                 }).join('')}
                 ${selMatches.matchedContacts.slice(0, 2).map((c) => `<div>• 符合聯絡人：<button type="button" data-act="jump-entity" data-type="contact" data-id="${c.id}" class="font-bold text-[var(--primary)] hover:underline">${esc(c.name)}</button></div>`).join('')}
               </div>
@@ -5660,16 +5684,19 @@ function renderScoutPanel() {
               ` : ''}
             </section>
 
-            <!-- 02｜關聯 -->
-            <section class="pt-4 border-t border-[var(--card-border)] space-y-2 text-xs">
-              <div class="flex items-center gap-2">
-                <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">02｜關聯</span>
-                <span class="text-[var(--muted-foreground)]">無相關資料</span>
-              </div>
-              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]">
+            <!-- 02｜關聯（預設縮列） -->
+            <details class="pt-4 border-t border-[var(--card-border)] group text-xs">
+              <summary class="flex items-center justify-between gap-2 cursor-pointer select-none list-none py-1">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary shrink-0">02｜關聯</span>
+                  <span class="text-[var(--muted-foreground)] truncate">無相關資料</span>
+                </div>
+                <span class="text-[11px] text-[var(--muted-foreground)] shrink-0 group-open:rotate-180 transition-transform">▾</span>
+              </summary>
+              <div class="mt-2 p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]">
                 無相關資料（維持外勤情報收件匣定位，轉入／關聯後統一由 A / AT 物件端管理）。
               </div>
-            </section>
+            </details>
 
             <!-- 03｜歷史 -->
             ${renderScoutContextTimeline(sel)}
@@ -5756,7 +5783,7 @@ function renderDevCasePanel() {
         <div class="list-sticky-head shrink-0 -mx-3 px-3 sm:-mx-5 sm:px-5 md:mx-0 md:px-0 -mt-1.5 md:mt-0 pt-1.5 md:pt-0 pb-2 space-y-2 border-b border-[var(--card-border)] overflow-x-hidden">
           ${renderDevSubBar('devCase')}
           <div class="flex items-center gap-1.5">
-            <input id="search-dev-case" type="search" value="${esc(ui.searchDev)}" placeholder="編號 / 多關鍵字  空白分隔..." class="flex-1 min-w-0 bg-[var(--card)]" />
+            <input id="search-dev-case" type="search" value="${esc(ui.searchDev)}" placeholder="編號 / 關鍵字（空白且 +或 -排除）" class="flex-1 min-w-0 bg-[var(--card)]" />
             <button type="button" data-act="toggle-dev-filter" class="px-2.5 py-2 rounded-lg text-xs font-bold shrink-0 whitespace-nowrap border ${advFilterCount > 0 || ui.devFilterOpen ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]' : 'bg-[var(--card)] border-[var(--border)] text-[var(--foreground)] hover:border-[var(--primary)]'}">篩選${advFilterCount > 0 ? ` (${advFilterCount})` : ''}</button>
           </div>
           ${ui.devFilterOpen ? `
@@ -5851,7 +5878,6 @@ function renderDevCasePanel() {
                 ${sel.status !== '已簽回' ? `<button data-act="open-promote-dev" data-id="${sel.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-bold btn-accent">✓ 簽回轉入銷售</button>` : `<button data-act="jump-entity" data-type="listing" data-id="${sel.promotedListingId}" class="px-2.5 py-1.5 rounded-lg text-xs font-bold tint-success">已簽回・查看銷售 →</button>`}
                 <button data-act="open-field-photo" data-id="${sel.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">📸 排定現場拍攝</button>
                 <button data-act="open-letter-modal" data-id="${sel.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold tint-primary">＋ 寄開發信</button>
-                <button data-act="quick-log" data-type="devCase" data-id="${sel.id}" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">＋ 互動</button>
                 <button data-act="open-del-entity" data-type="devCase" data-id="${sel.id}" class="px-2.5 py-1.5 text-xs font-semibold btn-danger-outline">刪除</button>
               </div>
             </div>
@@ -6021,96 +6047,101 @@ function renderDevCasePanel() {
               ` : ''}
             </section>
 
-            <!-- 02｜關聯（固定原始序號：1. 社區單位 / 3. 產權屋主 / 4. 相關人脈 / 6. 銷售履歷 / 7. 外勤任務） -->
-            ${selH ? `
-              <section class="pt-4 border-t border-[var(--card-border)] space-y-3 text-xs">
-                <div class="flex items-center gap-2">
-                  <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">02｜關聯</span>
-                  <span class="text-[var(--muted-foreground)]">1. 社區單位 · 3. 產權屋主 · 4. 相關人脈 · 6. 銷售履歷 · 7. 外勤任務</span>
-                </div>
-
-                <!-- 1. 社區單位 -->
-                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="font-bold">1. 社區單位</span>
-                    ${selComm ? `<button type="button" data-act="jump-entity" data-type="community" data-id="${selComm.id}" class="text-[var(--primary)] font-semibold hover:underline">前往「${selComm.code ? `${esc(selComm.code)} ` : ''}${esc(selComm.title)}」→</button>` : ''}
-                  </div>
-                  <select data-bind="houses:${selH.id}:communityId">
-                    <option value="">（尚未歸類社區／單位）</option>
-                    ${db.communities.map((c) => `<option value="${c.id}" ${selH.communityId === c.id ? 'selected' : ''}>${c.code ? `[${c.code}] ` : ''}${esc(c.title)}${c.district ? `（${esc(c.district)}）` : ''}</option>`).join('')}
-                  </select>
-                  ${suggestedComm?.community ? `
-                    <div class="p-2 rounded-lg tint-success border border-primary-soft flex flex-wrap items-center justify-between gap-2">
-                      <span>✨ 建議歸類單位：<b>${esc(suggestedComm.community.title)}</b>（相似度 ${Math.round(suggestedComm.similarity * 100)}%）</span>
-                      <button type="button" data-act="apply-house-comm" data-house="${selH.id}" data-comm="${suggestedComm.community.id}" class="px-2.5 py-1 rounded-lg font-bold btn-primary shrink-0">套用關聯</button>
+            <!-- 02｜關聯（預設縮列・固定原始序號：1. 社區單位 / 3. 產權屋主 / 4. 相關人脈 / 6. 銷售履歷 / 7. 外勤任務） -->
+            ${selH ? (() => {
+              const sRefs = Array.isArray(sel.scoutMissionRefs) ? sel.scoutMissionRefs : [];
+              return `
+                <details class="pt-4 border-t border-[var(--card-border)] group text-xs">
+                  <summary class="flex items-center justify-between gap-2 cursor-pointer select-none list-none py-1">
+                    <div class="flex flex-wrap items-center gap-2 min-w-0">
+                      <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary shrink-0">02｜關聯</span>
+                      <span class="text-[var(--muted-foreground)] truncate">單位 ${selComm ? 1 : 0} · 屋主 ${(selH.owners || []).length} · 人脈 ${(selH.relatedContacts || []).length} · 銷售 ${selListings.length} · 外勤 ${sRefs.length}</span>
                     </div>
-                  ` : ''}
-                </div>
-
-                <!-- 3. 產權屋主 & 4. 相關人脈 -->
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="font-bold">3. 產權屋主（${(selH.owners || []).length}）</span>
-                      <button type="button" data-act="open-add-owner" data-house="${selH.id}" class="text-[var(--primary)] font-semibold hover:underline shrink-0">＋ 關聯屋主</button>
-                    </div>
-                    ${(selH.owners || []).length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未關聯正式屋主。</div>` : selH.owners.map((o, i) => {
-                      const c = getContact(o.contactId);
-                      return `
-                        <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex items-center justify-between gap-2">
-                          <div class="min-w-0">
-                            <button type="button" data-act="jump-entity" data-type="contact" data-id="${o.contactId}" class="font-bold hover:text-[var(--primary)] truncate">${c?.code ? `<span class="font-mono text-[var(--primary)] mr-1">${esc(c.code)}</span>` : ''}${esc(c?.name || o.contactId)}</button>
-                            <span class="text-[var(--muted-foreground)] ml-1">持分 ${esc(o.shareRatio)}</span>
-                            ${o.isPrimaryContact ? `<span class="ml-1 px-1.5 py-0.5 rounded tint-primary text-[10px] font-bold">主要</span>` : ''}
-                          </div>
-                          <button type="button" data-act="rm-owner" data-house="${selH.id}" data-idx="${i}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] px-1 shrink-0" title="移除屋主">✕</button>
+                    <span class="text-[11px] text-[var(--muted-foreground)] shrink-0 group-open:rotate-180 transition-transform">▾</span>
+                  </summary>
+                  <div class="mt-3 space-y-3">
+                    <!-- 1. 社區單位 -->
+                    <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="font-bold">1. 社區單位</span>
+                        ${selComm ? `<button type="button" data-act="jump-entity" data-type="community" data-id="${selComm.id}" class="text-[var(--primary)] font-semibold hover:underline">前往「${selComm.code ? `${esc(selComm.code)} ` : ''}${esc(selComm.title)}」→</button>` : ''}
+                      </div>
+                      <select data-bind="houses:${selH.id}:communityId">
+                        <option value="">（尚未歸類社區／單位）</option>
+                        ${db.communities.map((c) => `<option value="${c.id}" ${selH.communityId === c.id ? 'selected' : ''}>${c.code ? `[${c.code}] ` : ''}${esc(c.title)}${c.district ? `（${esc(c.district)}）` : ''}</option>`).join('')}
+                      </select>
+                      ${suggestedComm?.community ? `
+                        <div class="p-2 rounded-lg tint-success border border-primary-soft flex flex-wrap items-center justify-between gap-2">
+                          <span>✨ 建議歸類單位：<b>${esc(suggestedComm.community.title)}</b>（相似度 ${Math.round(suggestedComm.similarity * 100)}%）</span>
+                          <button type="button" data-act="apply-house-comm" data-house="${selH.id}" data-comm="${suggestedComm.community.id}" class="px-2.5 py-1 rounded-lg font-bold btn-primary shrink-0">套用關聯</button>
                         </div>
-                      `;
-                    }).join('')}
-                  </div>
-
-                  <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="font-bold">4. 相關人脈（${(selH.relatedContacts || []).length}）</span>
-                      <button type="button" data-act="open-add-house-related" data-house="${selH.id}" class="text-[var(--primary)] font-semibold hover:underline shrink-0">＋ 新增相關人</button>
+                      ` : ''}
                     </div>
-                    ${(selH.relatedContacts || []).length === 0 ? `<div class="text-[var(--muted-foreground)]">可關聯租客、家屬、鄰居或同業窗口。</div>` : selH.relatedContacts.map((rc, i) => {
-                      const c = getContact(rc.contactId);
-                      return `
-                        <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex items-center justify-between gap-2">
-                          <div class="min-w-0">
-                            <button type="button" data-act="jump-entity" data-type="contact" data-id="${rc.contactId}" class="font-bold hover:text-[var(--primary)] truncate">${c?.code ? `<span class="font-mono text-[var(--primary)] mr-1">${esc(c.code)}</span>` : ''}${esc(c?.name || rc.contactId)}</button>
-                            <span class="ml-1 px-1.5 py-0.5 rounded tint-warning text-[10px] font-semibold">${esc(rc.role || '其他')}</span>
-                          </div>
-                          <button type="button" data-act="rm-house-related" data-house="${selH.id}" data-idx="${i}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] px-1 shrink-0" title="移除相關人">✕</button>
+
+                    <!-- 3. 產權屋主 & 4. 相關人脈 -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="font-bold">3. 產權屋主（${(selH.owners || []).length}）</span>
+                          <button type="button" data-act="open-add-owner" data-house="${selH.id}" class="text-[var(--primary)] font-semibold hover:underline shrink-0">＋ 關聯屋主</button>
                         </div>
-                      `;
-                    }).join('')}
-                  </div>
-                </div>
+                        ${(selH.owners || []).length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未關聯正式屋主。</div>` : selH.owners.map((o, i) => {
+                          const c = getContact(o.contactId);
+                          return `
+                            <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex items-center justify-between gap-2">
+                              <div class="min-w-0">
+                                <button type="button" data-act="jump-entity" data-type="contact" data-id="${o.contactId}" class="font-bold hover:text-[var(--primary)] truncate">${c?.code ? `<span class="font-mono text-[var(--primary)] mr-1">${esc(c.code)}</span>` : ''}${esc(c?.name || o.contactId)}</button>
+                                <span class="text-[var(--muted-foreground)] ml-1">持分 ${esc(o.shareRatio)}</span>
+                                ${o.isPrimaryContact ? `<span class="ml-1 px-1.5 py-0.5 rounded tint-primary text-[10px] font-bold">主要</span>` : ''}
+                              </div>
+                              <button type="button" data-act="rm-owner" data-house="${selH.id}" data-idx="${i}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] px-1 shrink-0" title="移除屋主">✕</button>
+                            </div>
+                          `;
+                        }).join('')}
+                      </div>
 
-                <!-- 6. 銷售履歷 -->
-                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="font-bold">6. 銷售履歷（${selListings.length}）</span>
-                    ${sel.status !== '已簽回' ? `<button type="button" data-act="open-promote-dev" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg font-bold btn-accent shrink-0">✓ 簽回轉入銷售</button>` : ''}
-                  </div>
-                  ${selListings.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未轉入銷售庫存；簽回委託後點「簽回轉入銷售」即可直接建立並取得正式 A 編號。</div>` : `
-                    <div class="space-y-1.5">
-                      ${selListings.map((l) => `
-                        <button type="button" data-act="jump-entity" data-type="listing" data-id="${l.id}" class="w-full text-left p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--primary)] flex flex-wrap items-center justify-between gap-2">
-                          <span>${l.code ? `<span class="font-mono font-bold text-[var(--primary)] mr-1.5">${esc(l.code)}</span>` : ''}<span class="px-1.5 py-0.5 rounded-full font-semibold mr-1.5 ${SRC_CLS[l.source]}">${esc(l.source)}案</span><b>${l.priceAsk} 萬</b> · ${esc(l.contractType || '')}</span>
-                          <span class="px-2 py-0.5 rounded-full font-semibold ${LISTING_ST_CLS[l.status]}">${esc(l.status)}</span>
-                        </button>
-                      `).join('')}
+                      <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="font-bold">4. 相關人脈（${(selH.relatedContacts || []).length}）</span>
+                          <button type="button" data-act="open-add-house-related" data-house="${selH.id}" class="text-[var(--primary)] font-semibold hover:underline shrink-0">＋ 新增相關人</button>
+                        </div>
+                        ${(selH.relatedContacts || []).length === 0 ? `<div class="text-[var(--muted-foreground)]">可關聯租客、家屬、鄰居或同業窗口。</div>` : selH.relatedContacts.map((rc, i) => {
+                          const c = getContact(rc.contactId);
+                          return `
+                            <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex items-center justify-between gap-2">
+                              <div class="min-w-0">
+                                <button type="button" data-act="jump-entity" data-type="contact" data-id="${rc.contactId}" class="font-bold hover:text-[var(--primary)] truncate">${c?.code ? `<span class="font-mono text-[var(--primary)] mr-1">${esc(c.code)}</span>` : ''}${esc(c?.name || rc.contactId)}</button>
+                                <span class="ml-1 px-1.5 py-0.5 rounded tint-warning text-[10px] font-semibold">${esc(rc.role || '其他')}</span>
+                              </div>
+                              <button type="button" data-act="rm-house-related" data-house="${selH.id}" data-idx="${i}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] px-1 shrink-0" title="移除相關人">✕</button>
+                            </div>
+                          `;
+                        }).join('')}
+                      </div>
                     </div>
-                  `}
-                </div>
 
-                <!-- 7. 外勤任務（掃街單歸檔處・1:N 歷史關聯） -->
-                ${(() => {
-                  const sRefs = Array.isArray(sel.scoutMissionRefs) ? sel.scoutMissionRefs : [];
-                  return `
+                    <!-- 6. 銷售履歷 -->
+                    <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="font-bold">6. 銷售履歷（${selListings.length}）</span>
+                        ${sel.status !== '已簽回' ? `<button type="button" data-act="open-promote-dev" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg font-bold btn-accent shrink-0">✓ 簽回轉入銷售</button>` : ''}
+                      </div>
+                      ${selListings.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未轉入銷售庫存；簽回委託後點「簽回轉入銷售」即可直接建立並取得正式 A 編號。</div>` : `
+                        <div class="space-y-1.5">
+                          ${selListings.map((l) => {
+                            const lTitle = typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(l, selH) : '';
+                            return `
+                              <button type="button" data-act="jump-entity" data-type="listing" data-id="${l.id}" class="w-full text-left p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--primary)] flex flex-wrap items-center justify-between gap-2">
+                                <span class="truncate">${l.code ? `<span class="font-mono font-bold text-[var(--primary)] mr-1.5">${esc(l.code)}</span>` : ''}<span class="px-1.5 py-0.5 rounded-full font-semibold mr-1.5 ${SRC_CLS[l.source]}">${esc(l.source)}案</span>${lTitle ? `${esc(lTitle)} · ` : ''}<b>${l.priceAsk} 萬</b> · ${esc(l.contractType || '')}</span>
+                                <span class="px-2 py-0.5 rounded-full font-semibold ${LISTING_ST_CLS[l.status]} shrink-0">${esc(l.status)}</span>
+                              </button>
+                            `;
+                          }).join('')}
+                        </div>
+                      `}
+                    </div>
+
+                    <!-- 7. 外勤任務（掃街單歸檔處・1:N 歷史關聯） -->
                     <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
                       <div class="flex flex-wrap items-center justify-between gap-2">
                         <span class="font-bold">7. 外勤任務（掃街單歸檔處・${sRefs.length}）</span>
@@ -6133,10 +6164,10 @@ function renderDevCasePanel() {
                         </div>
                       `}
                     </div>
-                  `;
-                })()}
-              </section>
-            ` : ''}
+                  </div>
+                </details>
+              `;
+            })() : ''}
 
             <!-- 03｜歷史 -->
             ${renderActivityTimeline('devCase', sel.id, sel.houseId)}
@@ -6385,7 +6416,7 @@ function renderCommPanel() {
       <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-[68px] md:h-[calc(100vh-5.25rem)] md:flex md:flex-col ${ui.mobileDetailOpen ? 'hidden md:flex' : 'flex flex-col'}">
         <div class="list-sticky-head shrink-0 -mx-3 px-3 sm:-mx-5 sm:px-5 md:mx-0 md:px-0 -mt-1.5 md:mt-0 pt-1.5 md:pt-0 pb-2 space-y-2 border-b border-[var(--card-border)] overflow-x-hidden">
           ${renderDevSubBar('comm')}
-          <input id="search-comm" type="search" value="${esc(ui.searchComm)}" placeholder="編號 / 關鍵字  空白分隔..." class="bg-[var(--card)]" />
+          <input id="search-comm" type="search" value="${esc(ui.searchComm)}" placeholder="編號 / 關鍵字（空白且 +或 -排除）" class="bg-[var(--card)]" />
           <div class="flex items-center justify-between gap-2 px-1 text-xs text-[var(--muted-foreground)]">
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
               <input id="chk-comm-show-general" type="checkbox" ${ui.commShowGeneral ? 'checked' : ''} class="accent-[var(--primary)]" />
@@ -6419,12 +6450,8 @@ function renderCommPanel() {
       <div data-scroll-box="detail" class="md:col-span-7 lg:col-span-8 md:sticky md:top-[68px] md:max-h-[calc(100vh-5.25rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
         ${!sel ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">請選取或新增一筆社區／單位</div>` : `
           <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-5">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <button data-act="mobile-back" class="md:hidden text-xs font-semibold text-[var(--primary)]">← 返回</button>
-              <div class="flex items-center gap-1.5 ml-auto">
-                <button data-act="quick-log" data-type="community" data-id="${sel.id}" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">＋ 互動</button>
-                <button data-act="open-del-entity" data-type="community" data-id="${sel.id}" class="px-2.5 py-1.5 text-xs font-semibold btn-danger-outline">刪除</button>
-              </div>
+            <div class="flex md:hidden items-center justify-between gap-2">
+              <button data-act="mobile-back" class="text-xs font-semibold text-[var(--primary)]">← 返回</button>
             </div>
 
             <!-- 01｜資料 -->
@@ -6436,7 +6463,10 @@ function renderCommPanel() {
                   <span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-primary">${esc(sel.entityType || '社區大樓')}</span>
                   <span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-warning">${esc(sel.status)}</span>
                 </div>
-                ${formatEntityTimestamps(sel) ? `<span class="text-[11px] text-[var(--muted-foreground)] tabular-nums">${esc(formatEntityTimestamps(sel))}</span>` : ''}
+                <div class="flex items-center gap-2 ml-auto">
+                  ${formatEntityTimestamps(sel) ? `<span class="text-[11px] text-[var(--muted-foreground)] tabular-nums">${esc(formatEntityTimestamps(sel))}</span>` : ''}
+                  <button data-act="open-del-entity" data-type="community" data-id="${sel.id}" class="px-2.5 py-1 text-xs font-semibold btn-danger-outline shrink-0">刪除</button>
+                </div>
               </div>
               <label class="text-xs text-[var(--muted-foreground)] space-y-1 block">
                 <span>單位名稱</span>
@@ -6474,120 +6504,128 @@ function renderCommPanel() {
               </div>
             </section>
 
-            <!-- 02｜關聯（固定原始序號：1. 社區單位 / 2. 關聯物件 / 4. 相關人脈 / 6. 銷售履歷） -->
-            <section class="pt-4 border-t border-[var(--card-border)] space-y-3 text-xs">
-              <div class="flex items-center gap-2">
-                <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">02｜關聯</span>
-                <span class="text-[var(--muted-foreground)]">1. 社區單位 · 2. 關聯物件 · 4. 相關人脈 · 6. 銷售履歷</span>
-              </div>
-
-              <!-- 1. 社區單位 -->
-              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="font-bold text-[var(--foreground)]">1. 社區單位（${relatedComms.length}）</div>
-                  <button type="button" data-act="open-comm-link-comm" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 關聯單位</button>
+            <!-- 02｜關聯（預設縮列・固定原始序號：1. 社區單位 / 2. 關聯物件 / 4. 相關人脈 / 6. 銷售履歷） -->
+            <details class="pt-4 border-t border-[var(--card-border)] group text-xs">
+              <summary class="flex items-center justify-between gap-2 cursor-pointer select-none list-none py-1">
+                <div class="flex flex-wrap items-center gap-2 min-w-0">
+                  <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary shrink-0">02｜關聯</span>
+                  <span class="text-[var(--muted-foreground)] truncate">單位 ${relatedComms.length} · 物件 ${houses.length} · 人脈 ${commContacts.length} · 銷售 ${cLists.length}</span>
                 </div>
-                ${relatedComms.length === 0 ? `<div class="text-[var(--muted-foreground)]">可建立社區 ⇄ 鄰里或商圈單位的雙向關聯（例如：A 里 ⇄ A 單位）。</div>` : `
-                  <div class="space-y-1.5">
-                    ${relatedComms.map((rc) => `
-                      <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
-                        <button type="button" data-act="jump-entity" data-type="community" data-id="${rc.id}" class="text-left min-w-0 flex-1 hover:text-[var(--primary)] flex items-center gap-1.5">
-                          ${rc.code ? `<span class="font-mono text-[11px] font-bold text-[var(--primary)] shrink-0">${esc(rc.code)}</span>` : ''}
-                          <span class="px-1.5 py-0.5 rounded tint-primary text-[10px] font-semibold shrink-0">${esc(rc.entityType || '社區大樓')}</span>
-                          <span class="font-bold truncate">${esc(rc.title)}</span>
-                          ${rc.district ? `<span class="text-[11px] text-[var(--muted-foreground)] shrink-0">(${esc(rc.district)})</span>` : ''}
-                        </button>
-                        <button type="button" data-act="comm-unlink-comm" data-comm="${sel.id}" data-target="${rc.id}" class="px-2 py-1 rounded-lg text-[11px] font-semibold btn-danger-outline shrink-0 whitespace-nowrap">移除</button>
-                      </div>
-                    `).join('')}
+                <span class="text-[11px] text-[var(--muted-foreground)] shrink-0 group-open:rotate-180 transition-transform">▾</span>
+              </summary>
+              <div class="mt-3 space-y-3">
+                <!-- 1. 社區單位 -->
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="font-bold text-[var(--foreground)]">1. 社區單位（${relatedComms.length}）</div>
+                    <button type="button" data-act="open-comm-link-comm" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 關聯單位</button>
                   </div>
-                `}
-              </div>
-
-              <!-- 2. 關聯物件（房屋主檔＋開發單） -->
-              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="font-bold text-[var(--foreground)]">2. 關聯物件（${houses.length}）</div>
-                  <button type="button" data-act="open-comm-link-house" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 關聯物件</button>
-                </div>
-                ${suggestedCommHouses.length > 0 ? `
-                  <div class="p-2.5 rounded-lg tint-success border border-primary-soft space-y-1.5">
-                    <div class="font-bold text-[var(--primary)]">✨ 偵測到 ${suggestedCommHouses.length} 筆疑似同社區物件（同名＋地址相似度 ≥70%）</div>
-                    ${suggestedCommHouses.slice(0, 5).map((item) => `
-                      <div class="flex items-center justify-between gap-2 bg-[var(--card)]/90 px-2 py-1.5 rounded-lg border border-primary-soft">
-                        <div class="min-w-0 flex-1">
-                          <div class="font-semibold text-[var(--foreground)] truncate">${esc(getHouseDisplayTitle(item.house))}</div>
-                          <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(getHouseAssetTag(item.house).code)} · 地址相似度 ${Math.round(item.similarity * 100)}%</div>
-                        </div>
-                        <button type="button" data-act="apply-house-comm" data-house="${item.house.id}" data-comm="${sel.id}" class="px-2.5 py-1 rounded-lg text-[11px] font-bold btn-primary shrink-0 whitespace-nowrap">確認關聯</button>
-                      </div>
-                    `).join('')}
-                  </div>
-                ` : ''}
-                ${houses.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未關聯物件。</div>` : `
-                  <div class="space-y-1.5">
-                    ${houses.map((h) => {
-                      const tag = getHouseAssetTag(h);
-                      const hc = typeof getHouseDisplayCode === 'function' ? getHouseDisplayCode(h) : (h.code || '');
-                      return `
+                  ${relatedComms.length === 0 ? `<div class="text-[var(--muted-foreground)]">可建立社區 ⇄ 鄰里或商圈單位的雙向關聯（例如：A 里 ⇄ A 單位）。</div>` : `
+                    <div class="space-y-1.5">
+                      ${relatedComms.map((rc) => `
                         <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
-                          <button type="button" data-act="jump-entity" data-type="house" data-id="${h.id}" class="text-left min-w-0 flex-1 hover:text-[var(--primary)]">
-                            <div class="font-bold truncate">${hc ? `<span class="font-mono text-[var(--primary)] mr-1">${esc(hc)}</span>` : ''}${esc(h.title || tag.code)}</div>
-                            <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(tag.code)}${h.buildingRegNo ? ` · 建號 ${esc(h.buildingRegNo)}` : ''}</div>
+                          <button type="button" data-act="jump-entity" data-type="community" data-id="${rc.id}" class="text-left min-w-0 flex-1 hover:text-[var(--primary)] flex items-center gap-1.5">
+                            ${rc.code ? `<span class="font-mono text-[11px] font-bold text-[var(--primary)] shrink-0">${esc(rc.code)}</span>` : ''}
+                            <span class="px-1.5 py-0.5 rounded tint-primary text-[10px] font-semibold shrink-0">${esc(rc.entityType || '社區大樓')}</span>
+                            <span class="font-bold truncate">${esc(rc.title)}</span>
+                            ${rc.district ? `<span class="text-[11px] text-[var(--muted-foreground)] shrink-0">(${esc(rc.district)})</span>` : ''}
                           </button>
-                          <button type="button" data-act="comm-unlink-house" data-comm="${sel.id}" data-house="${h.id}" class="px-2 py-1 rounded-lg text-[11px] font-semibold btn-danger-outline shrink-0 whitespace-nowrap">移除</button>
+                          <button type="button" data-act="comm-unlink-comm" data-comm="${sel.id}" data-target="${rc.id}" class="px-2 py-1 rounded-lg text-[11px] font-semibold btn-danger-outline shrink-0 whitespace-nowrap">移除</button>
                         </div>
-                      `;
-                    }).join('')}
-                  </div>
-                `}
-                ${cDevs.length ? `
-                  <div class="pt-2 border-t border-[var(--card-border)] space-y-1">
-                    <div class="font-bold text-[var(--muted-foreground)]">開發中（${cDevs.length}）</div>
-                    ${cDevs.map((d) => `<button data-act="jump-entity" data-type="devCase" data-id="${d.id}" class="block w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:text-[var(--primary)] truncate">${d.code ? `<span class="font-mono text-[var(--primary)] font-bold mr-1">${esc(d.code)}</span>` : ''}${esc(getHouseDisplayTitle(getHouse(d.houseId)))} · ${esc(d.status)}</button>`).join('')}
-                  </div>
-                ` : ''}
-              </div>
-
-              <!-- 4. 相關人脈（管理員／總幹事／里長／鄰居／單位窗口） -->
-              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="font-bold text-[var(--foreground)]">4. 相關人脈（${commContacts.length}）</div>
-                  <button type="button" data-act="open-comm-link-contact" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 關聯窗口</button>
+                      `).join('')}
+                    </div>
+                  `}
                 </div>
-                ${commContacts.length === 0 ? `<div class="text-[var(--muted-foreground)]">可關聯管理員、總幹事、主委、里長或商圈窗口。</div>` : `
-                  <div class="space-y-1.5">
-                    ${commContacts.map((c) => {
-                      const firstPhone = (c.phones || []).find((p) => p.raw)?.raw || '';
-                      return `
-                        <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
-                          <button type="button" data-act="jump-entity" data-type="contact" data-id="${c.id}" class="text-left min-w-0 flex-1 hover:text-[var(--primary)]">
-                            <div class="font-bold truncate">${c.code ? `<span class="font-mono text-[var(--primary)] mr-1">${esc(c.code)}</span>` : ''}${esc(c.name)}${c.alias ? `（${esc(c.alias)}）` : ''}</div>
-                            <div class="text-[11px] text-[var(--muted-foreground)] truncate">${firstPhone ? `📞 ${esc(firstPhone)}` : ''}${c.lineId ? `${firstPhone ? ' · ' : ''}LINE: ${esc(c.lineId)}` : ''}${!firstPhone && !c.lineId ? '查看詳情 →' : ''}</div>
-                          </button>
-                          <button type="button" data-act="comm-unlink-contact" data-comm="${sel.id}" data-contact="${c.id}" class="px-2 py-1 rounded-lg text-[11px] font-semibold btn-danger-outline shrink-0 whitespace-nowrap">移除</button>
-                        </div>
-                      `;
-                    }).join('')}
-                  </div>
-                `}
-              </div>
 
-              <!-- 6. 銷售履歷 -->
-              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
-                <div class="font-bold text-[var(--foreground)]">6. 銷售履歷（${cLists.length}）</div>
-                ${cLists.length === 0 ? `<div class="text-[var(--muted-foreground)]">目前此單位尚無銷售履歷。</div>` : `
-                  <div class="space-y-1.5">
-                    ${cLists.map((l) => `
-                      <button type="button" data-act="jump-entity" data-type="listing" data-id="${l.id}" class="w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--primary)] flex items-center justify-between gap-2">
-                        <span class="truncate">${l.code ? `<span class="font-mono text-[var(--primary)] font-bold mr-1">${esc(l.code)}</span>` : ''}${esc(l.source)}案 · ${esc(getHouse(l.houseId)?.title || l.houseId)} · <b>${l.priceAsk}萬</b></span>
-                        <span class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${LISTING_ST_CLS[l.status]} shrink-0">${esc(l.status)}</span>
-                      </button>
-                    `).join('')}
+                <!-- 2. 關聯物件（房屋主檔＋開發單） -->
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="font-bold text-[var(--foreground)]">2. 關聯物件（${houses.length}）</div>
+                    <button type="button" data-act="open-comm-link-house" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 關聯物件</button>
                   </div>
-                `}
+                  ${suggestedCommHouses.length > 0 ? `
+                    <div class="p-2.5 rounded-lg tint-success border border-primary-soft space-y-1.5">
+                      <div class="font-bold text-[var(--primary)]">✨ 偵測到 ${suggestedCommHouses.length} 筆疑似同社區物件（同名＋地址相似度 ≥70%）</div>
+                      ${suggestedCommHouses.slice(0, 5).map((item) => `
+                        <div class="flex items-center justify-between gap-2 bg-[var(--card)]/90 px-2 py-1.5 rounded-lg border border-primary-soft">
+                          <div class="min-w-0 flex-1">
+                            <div class="font-semibold text-[var(--foreground)] truncate">${esc(getHouseDisplayTitle(item.house))}</div>
+                            <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(getHouseAssetTag(item.house).code)} · 地址相似度 ${Math.round(item.similarity * 100)}%</div>
+                          </div>
+                          <button type="button" data-act="apply-house-comm" data-house="${item.house.id}" data-comm="${sel.id}" class="px-2.5 py-1 rounded-lg text-[11px] font-bold btn-primary shrink-0 whitespace-nowrap">確認關聯</button>
+                        </div>
+                      `).join('')}
+                    </div>
+                  ` : ''}
+                  ${houses.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未關聯物件。</div>` : `
+                    <div class="space-y-1.5">
+                      ${houses.map((h) => {
+                        const tag = getHouseAssetTag(h);
+                        const hc = typeof getHouseDisplayCode === 'function' ? getHouseDisplayCode(h) : (h.code || '');
+                        return `
+                          <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
+                            <button type="button" data-act="jump-entity" data-type="house" data-id="${h.id}" class="text-left min-w-0 flex-1 hover:text-[var(--primary)]">
+                              <div class="font-bold truncate">${hc ? `<span class="font-mono text-[var(--primary)] mr-1">${esc(hc)}</span>` : ''}${esc(h.title || tag.code)}</div>
+                              <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(tag.code)}${h.buildingRegNo ? ` · 建號 ${esc(h.buildingRegNo)}` : ''}</div>
+                            </button>
+                            <button type="button" data-act="comm-unlink-house" data-comm="${sel.id}" data-house="${h.id}" class="px-2 py-1 rounded-lg text-[11px] font-semibold btn-danger-outline shrink-0 whitespace-nowrap">移除</button>
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+                  `}
+                  ${cDevs.length ? `
+                    <div class="pt-2 border-t border-[var(--card-border)] space-y-1">
+                      <div class="font-bold text-[var(--muted-foreground)]">開發中（${cDevs.length}）</div>
+                      ${cDevs.map((d) => `<button data-act="jump-entity" data-type="devCase" data-id="${d.id}" class="block w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:text-[var(--primary)] truncate">${d.code ? `<span class="font-mono text-[var(--primary)] font-bold mr-1">${esc(d.code)}</span>` : ''}${esc(getHouseDisplayTitle(getHouse(d.houseId)))} · ${esc(d.status)}</button>`).join('')}
+                    </div>
+                  ` : ''}
+                </div>
+
+                <!-- 4. 相關人脈（管理員／總幹事／里長／鄰居／單位窗口） -->
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="font-bold text-[var(--foreground)]">4. 相關人脈（${commContacts.length}）</div>
+                    <button type="button" data-act="open-comm-link-contact" data-id="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 關聯窗口</button>
+                  </div>
+                  ${commContacts.length === 0 ? `<div class="text-[var(--muted-foreground)]">可關聯管理員、總幹事、主委、里長或商圈窗口。</div>` : `
+                    <div class="space-y-1.5">
+                      ${commContacts.map((c) => {
+                        const firstPhone = (c.phones || []).find((p) => p.raw)?.raw || '';
+                        return `
+                          <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
+                            <button type="button" data-act="jump-entity" data-type="contact" data-id="${c.id}" class="text-left min-w-0 flex-1 hover:text-[var(--primary)]">
+                              <div class="font-bold truncate">${c.code ? `<span class="font-mono text-[var(--primary)] mr-1">${esc(c.code)}</span>` : ''}${esc(c.name)}${c.alias ? `（${esc(c.alias)}）` : ''}</div>
+                              <div class="text-[11px] text-[var(--muted-foreground)] truncate">${firstPhone ? `📞 ${esc(firstPhone)}` : ''}${c.lineId ? `${firstPhone ? ' · ' : ''}LINE: ${esc(c.lineId)}` : ''}${!firstPhone && !c.lineId ? '查看詳情 →' : ''}</div>
+                            </button>
+                            <button type="button" data-act="comm-unlink-contact" data-comm="${sel.id}" data-contact="${c.id}" class="px-2 py-1 rounded-lg text-[11px] font-semibold btn-danger-outline shrink-0 whitespace-nowrap">移除</button>
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+                  `}
+                </div>
+
+                <!-- 6. 銷售履歷 -->
+                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                  <div class="font-bold text-[var(--foreground)]">6. 銷售履歷（${cLists.length}）</div>
+                  ${cLists.length === 0 ? `<div class="text-[var(--muted-foreground)]">目前此單位尚無銷售履歷。</div>` : `
+                    <div class="space-y-1.5">
+                      ${cLists.map((l) => {
+                        const lh = getHouse(l.houseId);
+                        const lTitle = typeof getListingDisplayTitle === 'function' ? getListingDisplayTitle(l, lh) : (lh?.title || l.houseId);
+                        return `
+                          <button type="button" data-act="jump-entity" data-type="listing" data-id="${l.id}" class="w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--primary)] flex items-center justify-between gap-2">
+                            <span class="truncate">${l.code ? `<span class="font-mono text-[var(--primary)] font-bold mr-1">${esc(l.code)}</span>` : ''}${esc(l.source)}案 · ${esc(lTitle)} · <b>${l.priceAsk}萬</b></span>
+                            <span class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${LISTING_ST_CLS[l.status]} shrink-0">${esc(l.status)}</span>
+                          </button>
+                        `;
+                      }).join('')}
+                    </div>
+                  `}
+                </div>
               </div>
-            </section>
+            </details>
 
             <!-- 03｜歷史 -->
             ${renderActivityTimeline('community', sel.id, '')}
@@ -6685,7 +6723,7 @@ function renderRel() {
       <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-[68px] md:h-[calc(100vh-5.25rem)] md:flex md:flex-col ${ui.mobileDetailOpen ? 'hidden md:flex' : 'flex flex-col'}">
         <div class="list-sticky-head shrink-0 -mx-3 px-3 sm:-mx-5 sm:px-5 md:mx-0 md:px-0 -mt-1.5 md:mt-0 pt-1.5 md:pt-0 pb-2 space-y-2 border-b border-[var(--card-border)] overflow-x-hidden">
           <div class="flex items-center gap-1.5">
-            <input id="search-rel" type="search" value="${esc(ui.searchRel)}" placeholder="編號 / 關鍵字  空白分隔..." class="flex-1 min-w-0 bg-[var(--card)]" />
+            <input id="search-rel" type="search" value="${esc(ui.searchRel)}" placeholder="編號 / 關鍵字（空白且 +或 -排除）" class="flex-1 min-w-0 bg-[var(--card)]" />
             <button data-act="open-new-contact" class="px-3 py-2 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增關係</button>
           </div>
           <!-- Pinned left "全部" + independently scrollable right filter track -->
@@ -6755,12 +6793,8 @@ function renderRel() {
       <div data-scroll-box="detail" class="md:col-span-7 lg:col-span-8 md:sticky md:top-[68px] md:max-h-[calc(100vh-5.25rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
           ${!sel ? `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">請選取或新增一位關係人</div>` : `
             <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-4">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <button data-act="mobile-back" class="md:hidden text-xs font-semibold text-[var(--primary)]">← 返回</button>
-                <div class="flex items-center gap-1.5 ml-auto">
-                  <button data-act="quick-log" data-type="contact" data-id="${sel.id}" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">＋ 記互動</button>
-                  <button data-act="open-del-entity" data-type="contact" data-id="${sel.id}" class="px-2.5 py-1.5 text-xs font-semibold btn-danger-outline">刪除</button>
-                </div>
+              <div class="flex md:hidden items-center justify-between gap-2">
+                <button data-act="mobile-back" class="text-xs font-semibold text-[var(--primary)]">← 返回</button>
               </div>
 
               ${(sel.contactPermission === '勿擾' || sel.contactPermission === '明確拒聯') ? `
@@ -6777,7 +6811,10 @@ function renderRel() {
                     ${sel.code ? `<span class="px-2 py-0.5 rounded-md font-mono text-[11px] font-bold bg-[var(--foreground)] text-[var(--background)]">${esc(sel.code)}</span>` : ''}
                     <span class="px-2 py-0.5 rounded-full text-xs font-semibold ${PERM_CLS[sel.contactPermission] || 'tint-muted'}">${(sel.contactPermission === '啟用' || sel.contactPermission === '正常聯絡') ? sel.careTier : sel.contactPermission}</span>
                   </div>
-                  ${formatEntityTimestamps(sel) ? `<span class="text-[11px] text-[var(--muted-foreground)] tabular-nums">${esc(formatEntityTimestamps(sel))}</span>` : ''}
+                  <div class="flex items-center gap-2 ml-auto">
+                    ${formatEntityTimestamps(sel) ? `<span class="text-[11px] text-[var(--muted-foreground)] tabular-nums">${esc(formatEntityTimestamps(sel))}</span>` : ''}
+                    <button data-act="open-del-entity" data-type="contact" data-id="${sel.id}" class="px-2.5 py-1 text-xs font-semibold btn-danger-outline shrink-0">刪除</button>
+                  </div>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <label class="text-xs text-[var(--muted-foreground)] space-y-1 block"><span>姓名</span>
@@ -6918,99 +6955,103 @@ function renderRel() {
                 </div>
               </section>
 
-              <!-- 02｜關聯（固定原始序號：1. 社區單位 / 2. 關聯物件 / 3. 產權屋主 / 4. 相關人脈 / 5. 購屋需求） -->
-              <section class="pt-4 border-t border-[var(--card-border)] space-y-3 text-xs">
-                <div class="flex items-center gap-2">
-                  <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">02｜關聯</span>
-                  <span class="text-[var(--muted-foreground)]">1. 社區單位 · 2. 關聯物件 · 3. 產權屋主 · 4. 相關人脈 · 5. 購屋需求</span>
-                </div>
-
-                <!-- 1. 社區單位 & 2. 關聯物件 & 3. 產權屋主 -->
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <!-- 1. 社區單位 -->
-                  <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
-                    <div class="flex items-center justify-between gap-1">
-                      <div class="font-bold whitespace-nowrap">1. 社區單位（${linkedComms.length}）</div>
-                      <button type="button" data-act="open-contact-link-comm" data-id="${sel.id}" class="text-xs font-semibold text-[var(--primary)] hover:underline shrink-0 whitespace-nowrap">＋ 關聯</button>
-                    </div>
-                    ${linkedComms.map((cm) => `
-                      <div class="flex items-center gap-1 rounded-lg bg-[var(--card)] border border-[var(--card-border)] px-2 py-1.5">
-                        <button data-act="jump-entity" data-type="community" data-id="${cm.id}" class="flex-1 min-w-0 text-left hover:text-[var(--primary)] truncate">${cm.code ? `<span class="font-mono text-[var(--primary)] font-bold mr-1">${esc(cm.code)}</span>` : ''}${esc(cm.title)}${cm.district ? `（${esc(cm.district)}）` : ''}</button>
-                        <button type="button" data-act="comm-unlink-contact" data-comm="${cm.id}" data-contact="${sel.id}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] shrink-0 px-1" title="移除單位關聯">✕</button>
+              <!-- 02｜關聯（預設縮列・固定原始序號：1. 社區單位 / 2. 關聯物件 / 3. 產權屋主 / 4. 相關人脈 / 5. 購屋需求） -->
+              <details class="pt-4 border-t border-[var(--card-border)] group text-xs">
+                <summary class="flex items-center justify-between gap-2 cursor-pointer select-none list-none py-1">
+                  <div class="flex flex-wrap items-center gap-2 min-w-0">
+                    <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary shrink-0">02｜關聯</span>
+                    <span class="text-[var(--muted-foreground)] truncate">單位 ${linkedComms.length} · 物件 ${relatedHouses.length} · 屋主 ${ownedHouses.length} · 人脈 ${(sel.relatedContacts || []).length} · 需求 ${demands.length}</span>
+                  </div>
+                  <span class="text-[11px] text-[var(--muted-foreground)] shrink-0 group-open:rotate-180 transition-transform">▾</span>
+                </summary>
+                <div class="mt-3 space-y-3">
+                  <!-- 1. 社區單位 & 2. 關聯物件 & 3. 產權屋主 -->
+                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <!-- 1. 社區單位 -->
+                    <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
+                      <div class="flex items-center justify-between gap-1">
+                        <div class="font-bold whitespace-nowrap">1. 社區單位（${linkedComms.length}）</div>
+                        <button type="button" data-act="open-contact-link-comm" data-id="${sel.id}" class="text-xs font-semibold text-[var(--primary)] hover:underline shrink-0 whitespace-nowrap">＋ 關聯</button>
                       </div>
-                    `).join('') || '<div class="text-[var(--muted-foreground)]">無</div>'}
-                  </div>
-
-                  <!-- 2. 關聯物件（非產權屋主） -->
-                  <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
-                    <div class="font-bold whitespace-nowrap">2. 關聯物件（${relatedHouses.length}）</div>
-                    ${relatedHouses.length === 0 ? '<div class="text-[var(--muted-foreground)]">無（租客／鄰居／同業關聯）</div>' : relatedHouses.map((item) => {
-                      const hc = typeof getHouseDisplayCode === 'function' ? getHouseDisplayCode(item.house) : (item.house.code || '');
-                      return `
-                        <button type="button" data-act="jump-entity" data-type="house" data-id="${item.house.id}" class="w-full text-left px-2 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:text-[var(--primary)] flex items-center justify-between gap-1">
-                          <span class="font-semibold truncate">${hc ? `<span class="font-mono text-[var(--primary)] mr-1">${esc(hc)}</span>` : ''}${esc(item.house.title || getHouseAssetTag(item.house).code)}</span>
-                          <span class="px-1.5 py-0.5 rounded tint-warning text-[10px] font-semibold shrink-0">${esc(item.role)}</span>
-                        </button>
-                      `;
-                    }).join('')}
-                  </div>
-
-                  <!-- 3. 產權屋主（名下物件） -->
-                  <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
-                    <div class="flex items-center justify-between gap-1">
-                      <div class="font-bold whitespace-nowrap">3. 產權屋主（${ownedHouses.length}）</div>
-                      <button type="button" data-act="open-contact-link-house" data-id="${sel.id}" class="text-xs font-semibold text-[var(--primary)] hover:underline shrink-0 whitespace-nowrap">＋ 關聯</button>
-                    </div>
-                    ${ownedHouses.map((h) => {
-                      const hc = typeof getHouseDisplayCode === 'function' ? getHouseDisplayCode(h) : (h.code || '');
-                      return `
+                      ${linkedComms.map((cm) => `
                         <div class="flex items-center gap-1 rounded-lg bg-[var(--card)] border border-[var(--card-border)] px-2 py-1.5">
-                          <button data-act="jump-entity" data-type="house" data-id="${h.id}" class="flex-1 min-w-0 text-left hover:text-[var(--primary)] truncate">${hc ? `<span class="font-mono text-[var(--primary)] font-bold mr-1">${esc(hc)}</span>` : ''}${esc(h.title || getHouseAssetTag(h).code)}</button>
-                          <button type="button" data-act="contact-unlink-house" data-cid="${sel.id}" data-house="${h.id}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] shrink-0 px-1" title="移除屋主關聯">✕</button>
+                          <button data-act="jump-entity" data-type="community" data-id="${cm.id}" class="flex-1 min-w-0 text-left hover:text-[var(--primary)] truncate">${cm.code ? `<span class="font-mono text-[var(--primary)] font-bold mr-1">${esc(cm.code)}</span>` : ''}${esc(cm.title)}${cm.district ? `（${esc(cm.district)}）` : ''}</button>
+                          <button type="button" data-act="comm-unlink-contact" data-comm="${cm.id}" data-contact="${sel.id}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] shrink-0 px-1" title="移除單位關聯">✕</button>
                         </div>
-                      `;
-                    }).join('') || '<div class="text-[var(--muted-foreground)]">無</div>'}
-                  </div>
-                </div>
-
-                <!-- 4. 相關人脈（家人／代理／介紹） -->
-                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
-                  <div class="flex items-center justify-between gap-2">
-                    <div class="font-bold">4. 相關人脈（${(sel.relatedContacts || []).length}）</div>
-                    <button type="button" data-act="open-contact-link-related" data-id="${sel.id}" class="text-xs font-semibold text-[var(--primary)] hover:underline shrink-0 whitespace-nowrap">＋ 關聯人脈</button>
-                  </div>
-                  ${(sel.relatedContacts || []).length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未關聯家人、代理人、合夥人或介紹人脈。</div>` : sel.relatedContacts.map((rc, idx) => {
-                    const t = getContact(rc.targetContactId);
-                    return `<div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
-                      <span class="min-w-0"><b>${esc(rc.relationType)}</b>${rc.direction ? `（${esc(rc.direction)}）` : ''} → <button data-act="jump-entity" data-type="contact" data-id="${rc.targetContactId}" class="text-[var(--primary)] font-semibold hover:underline">${t?.code ? `<span class="font-mono mr-1">${esc(t.code)}</span>` : ''}${esc(t?.name || rc.targetContactId)}</button></span>
-                      <div class="flex items-center gap-2 shrink-0">
-                        <span class="${rc.hasPOA ? 'text-[var(--success)] font-bold' : 'text-[var(--muted-foreground)]'}">${rc.hasPOA ? '✓ 具代理權' : '無代理權'}${rc.authDocNote ? ` · ${esc(rc.authDocNote)}` : ''}</span>
-                        <button type="button" data-act="contact-unlink-related" data-cid="${sel.id}" data-idx="${idx}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] px-1" title="移除人脈關聯">✕</button>
-                      </div>
-                    </div>`;
-                  }).join('')}
-                  ${refBy ? `<div>介紹來源：<button data-act="jump-entity" data-type="contact" data-id="${refBy.id}" class="text-[var(--primary)] font-semibold hover:underline">${refBy.code ? `${esc(refBy.code)} ` : ''}${esc(refBy.name)}</button>（${esc(sel.referralNote)}）</div>` : ''}
-                  ${refChildren.length ? `<div>他介紹的人：${refChildren.map((c) => `<button data-act="jump-entity" data-type="contact" data-id="${c.id}" class="text-[var(--primary)] font-semibold hover:underline mr-2">${c.code ? `${esc(c.code)} ` : ''}${esc(c.name)}</button>`).join('')}</div>` : ''}
-                </div>
-
-                <!-- 5. 購屋需求（C001-A/B/C 缺位補齊） -->
-                <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
-                  <div class="flex items-center justify-between gap-2">
-                    <div class="font-bold">5. 購屋需求（${demands.length}）</div>
-                    <button type="button" data-act="open-new-demand" data-cid="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增需求</button>
-                  </div>
-                  ${demands.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未建立購屋需求單（自動依 ${esc(sel.code || 'C')}-A / B / C 缺位補齊編號）。</div>` : `
-                    <div class="space-y-1.5">
-                      ${demands.map((d) => `
-                        <button data-act="jump-entity" data-type="demand" data-id="${d.id}" class="w-full text-left px-2.5 py-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--primary)] flex flex-wrap items-center justify-between gap-2" title="點擊編輯購屋需求單">
-                          <span class="truncate">${d.code ? `<span class="font-mono font-bold text-[var(--primary)] mr-1.5">${esc(d.code)}</span>` : ''}<b>${d.budgetMax}萬</b> · ${esc(d.status)}${d.prefDistricts?.length ? ` · ${esc(d.prefDistricts.slice(0, 2).join('/'))}` : ''}</span>
-                          <span class="text-[11px] text-[var(--primary)] font-semibold shrink-0">✎ 編輯</span>
-                        </button>
-                      `).join('')}
+                      `).join('') || '<div class="text-[var(--muted-foreground)]">無</div>'}
                     </div>
-                  `}
+
+                    <!-- 2. 關聯物件（非產權屋主） -->
+                    <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
+                      <div class="font-bold whitespace-nowrap">2. 關聯物件（${relatedHouses.length}）</div>
+                      ${relatedHouses.length === 0 ? '<div class="text-[var(--muted-foreground)]">無（租客／鄰居／同業關聯）</div>' : relatedHouses.map((item) => {
+                        const hc = typeof getHouseDisplayCode === 'function' ? getHouseDisplayCode(item.house) : (item.house.code || '');
+                        return `
+                          <button type="button" data-act="jump-entity" data-type="house" data-id="${item.house.id}" class="w-full text-left px-2 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:text-[var(--primary)] flex items-center justify-between gap-1">
+                            <span class="font-semibold truncate">${hc ? `<span class="font-mono text-[var(--primary)] mr-1">${esc(hc)}</span>` : ''}${esc(item.house.title || getHouseAssetTag(item.house).code)}</span>
+                            <span class="px-1.5 py-0.5 rounded tint-warning text-[10px] font-semibold shrink-0">${esc(item.role)}</span>
+                          </button>
+                        `;
+                      }).join('')}
+                    </div>
+
+                    <!-- 3. 產權屋主（名下物件） -->
+                    <div class="p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
+                      <div class="flex items-center justify-between gap-1">
+                        <div class="font-bold whitespace-nowrap">3. 產權屋主（${ownedHouses.length}）</div>
+                        <button type="button" data-act="open-contact-link-house" data-id="${sel.id}" class="text-xs font-semibold text-[var(--primary)] hover:underline shrink-0 whitespace-nowrap">＋ 關聯</button>
+                      </div>
+                      ${ownedHouses.map((h) => {
+                        const hc = typeof getHouseDisplayCode === 'function' ? getHouseDisplayCode(h) : (h.code || '');
+                        return `
+                          <div class="flex items-center gap-1 rounded-lg bg-[var(--card)] border border-[var(--card-border)] px-2 py-1.5">
+                            <button data-act="jump-entity" data-type="house" data-id="${h.id}" class="flex-1 min-w-0 text-left hover:text-[var(--primary)] truncate">${hc ? `<span class="font-mono text-[var(--primary)] font-bold mr-1">${esc(hc)}</span>` : ''}${esc(h.title || getHouseAssetTag(h).code)}</button>
+                            <button type="button" data-act="contact-unlink-house" data-cid="${sel.id}" data-house="${h.id}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] shrink-0 px-1" title="移除屋主關聯">✕</button>
+                          </div>
+                        `;
+                      }).join('') || '<div class="text-[var(--muted-foreground)]">無</div>'}
+                    </div>
+                  </div>
+
+                  <!-- 4. 相關人脈（家人／代理／介紹） -->
+                  <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="font-bold">4. 相關人脈（${(sel.relatedContacts || []).length}）</div>
+                      <button type="button" data-act="open-contact-link-related" data-id="${sel.id}" class="text-xs font-semibold text-[var(--primary)] hover:underline shrink-0 whitespace-nowrap">＋ 關聯人脈</button>
+                    </div>
+                    ${(sel.relatedContacts || []).length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未關聯家人、代理人、合夥人或介紹人脈。</div>` : sel.relatedContacts.map((rc, idx) => {
+                      const t = getContact(rc.targetContactId);
+                      return `<div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
+                        <span class="min-w-0"><b>${esc(rc.relationType)}</b>${rc.direction ? `（${esc(rc.direction)}）` : ''} → <button data-act="jump-entity" data-type="contact" data-id="${rc.targetContactId}" class="text-[var(--primary)] font-semibold hover:underline">${t?.code ? `<span class="font-mono mr-1">${esc(t.code)}</span>` : ''}${esc(t?.name || rc.targetContactId)}</button></span>
+                        <div class="flex items-center gap-2 shrink-0">
+                          <span class="${rc.hasPOA ? 'text-[var(--success)] font-bold' : 'text-[var(--muted-foreground)]'}">${rc.hasPOA ? '✓ 具代理權' : '無代理權'}${rc.authDocNote ? ` · ${esc(rc.authDocNote)}` : ''}</span>
+                          <button type="button" data-act="contact-unlink-related" data-cid="${sel.id}" data-idx="${idx}" class="text-[var(--muted-foreground)] hover:text-[var(--error)] px-1" title="移除人脈關聯">✕</button>
+                        </div>
+                      </div>`;
+                    }).join('')}
+                    ${refBy ? `<div>介紹來源：<button data-act="jump-entity" data-type="contact" data-id="${refBy.id}" class="text-[var(--primary)] font-semibold hover:underline">${refBy.code ? `${esc(refBy.code)} ` : ''}${esc(refBy.name)}</button>（${esc(sel.referralNote)}）</div>` : ''}
+                    ${refChildren.length ? `<div>他介紹的人：${refChildren.map((c) => `<button data-act="jump-entity" data-type="contact" data-id="${c.id}" class="text-[var(--primary)] font-semibold hover:underline mr-2">${c.code ? `${esc(c.code)} ` : ''}${esc(c.name)}</button>`).join('')}</div>` : ''}
+                  </div>
+
+                  <!-- 5. 購屋需求（C001-A/B/C 缺位補齊） -->
+                  <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="font-bold">5. 購屋需求（${demands.length}）</div>
+                      <button type="button" data-act="open-new-demand" data-cid="${sel.id}" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增需求</button>
+                    </div>
+                    ${demands.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未建立購屋需求單（自動依 ${esc(sel.code || 'C')}-A / B / C 缺位補齊編號）。</div>` : `
+                      <div class="space-y-1.5">
+                        ${demands.map((d) => `
+                          <button data-act="jump-entity" data-type="demand" data-id="${d.id}" class="w-full text-left px-2.5 py-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] hover:border-[var(--primary)] flex flex-wrap items-center justify-between gap-2" title="點擊編輯購屋需求單">
+                            <span class="truncate">${d.code ? `<span class="font-mono font-bold text-[var(--primary)] mr-1.5">${esc(d.code)}</span>` : ''}<b>${d.budgetMax}萬</b> · ${esc(d.status)}${d.prefDistricts?.length ? ` · ${esc(d.prefDistricts.slice(0, 2).join('/'))}` : ''}</span>
+                            <span class="text-[11px] text-[var(--primary)] font-semibold shrink-0">✎ 編輯</span>
+                          </button>
+                        `).join('')}
+                      </div>
+                    `}
+                  </div>
                 </div>
-              </section>
+              </details>
 
               <!-- 03｜歷史 -->
               ${renderActivityTimeline('contact', sel.id, '')}
