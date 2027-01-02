@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.9 — 今日工作台（computeTodayFeed / renderToday / 提醒卡片、現場拍攝快捷與提醒編輯彈窗）
+// C.C.LIN.房仲作業系統 v2.0.0 — 今日工作台（computeTodayFeed / renderToday / 提醒卡片、現場拍攝快捷與提醒編輯彈窗）
 
 // =========================================================================
 // 6. Today Dashboard Pipeline (Spec Section 5.4 — STRICT ORDER!)
@@ -53,8 +53,10 @@ function ensureAutoReminders() {
   // 2) 久未聯絡（vip_care）：掃描 daysSince >= careCycleDays 且無未完成 vip_care 提醒者 → 自動建立 P3 提醒
   (db.contacts || []).forEach((c) => {
     if (!c || c.archivedAt) return;
-    if (c.contactPermission === '明確拒聯' || c.contactPermission === '暫停聯繫') return;
-    if (c.careTier === '無定期關懷') return;
+    const perm = typeof normalizeContactPermission === 'function' ? normalizeContactPermission(c.contactPermission) : c.contactPermission;
+    const tier = typeof normalizeCareTier === 'function' ? normalizeCareTier(c.careTier) : c.careTier;
+    if (['勿擾', '暫緩', '封存', '明確拒聯', '暫停聯繫'].includes(perm)) return;
+    if (['無定聯繫', '無定期關懷'].includes(tier)) return;
     const cycle = Number(c.careCycleDays) || 0;
     if (cycle <= 0) return;
     const st = getContactStats(c.id);
@@ -93,7 +95,8 @@ function ensureAutoReminders() {
   // 3) 生日／日期備註（specialDates[]）：比對每年 MM-DD（支援無出生年），未來 0–3 天內且無同年度 dedupKey 者自動建立 P3 birthday 提醒
   (db.contacts || []).forEach((c) => {
     if (!c || c.archivedAt) return;
-    if (c.contactPermission === '明確拒聯' || c.contactPermission === '暫停聯繫') return;
+    const perm = typeof normalizeContactPermission === 'function' ? normalizeContactPermission(c.contactPermission) : c.contactPermission;
+    if (['勿擾', '暫緩', '封存', '明確拒聯', '暫停聯繫'].includes(perm)) return;
     (c.specialDates || []).forEach((sd) => {
       const parts = parseSpecialDateParts(sd);
       if (!parts.month || !parts.day) return;
@@ -170,8 +173,8 @@ function computeTodayFeed() {
   const permitted = [];
   candidates.forEach((r) => {
     const contacts = (r.contactIds || []).map(getContact).filter(Boolean);
-    const isDnd = contacts.some((c) => c.contactPermission === '明確拒聯');
-    const isPaused = contacts.some((c) => c.contactPermission === '暫停聯繫');
+    const isDnd = contacts.some((c) => ['勿擾', '明確拒聯'].includes(c.contactPermission));
+    const isPaused = contacts.some((c) => ['暫緩', '封存', '暫停聯繫'].includes(c.contactPermission));
     if (isDnd) {
       if (r.isContractObligation) {
         r._dndContractWarn = true;

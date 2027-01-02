@@ -1,11 +1,11 @@
-// C.C.LIN.房仲作業系統 v1.1.9 — 核心資料/工具、雲端同步防覆蓋、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步、跨表健檢、外勤隨手拍串接與簡報分享設定
+// C.C.LIN.房仲作業系統 v2.0.0 — 統一流水編號（C/U/A/AT/S/M 與 C-A 缺位補齊）、01-04 標準模塊、雲端同步防覆蓋、每週快照、CRM 副行事曆同步、總表自動同步、外勤隨手拍串接與簡報分享
 
 const STORAGE_KEY = 'zhongshan_crm_v1_frozen';
 const CLOUD_CFG_KEY = 'cclin_crm_cloud_cfg_v1';
 const LOCAL_SHARE_KEY = 'cclin_report_shares_v1';
 
 // =========================================================================
-// 1. Frozen Enums & Domain Config (from v1.0 Spec)
+// 1. Frozen Enums & Domain Config (v2.0.0 Unified Spec)
 // =========================================================================
 const BUILDING_TYPES = ['電梯大樓', '華廈', '公寓', '透天厝', '店面／辦公', '土地', '廠房／農舍', '車位／其他'];
 const PARKING_TYPES = ['無', '坡平', '機械', '坡機', '有(未註明)'];
@@ -26,22 +26,22 @@ const DEV_STATUSES = ['A・重點開發', 'B・持續追蹤', 'C・初接觸', '
 const MOTIVATIONS = ['高', '中', '低', '未接觸'];
 const OWNER_CONTACT_STATUSES = ['尚未聯繫', '聯繫中', '已接洽', '失聯', '請透過代理人'];
 const COMM_STATUSES = ['重點經營(可投信)', '定期拜訪', '已建立管理室關係', '一般社區', '暫緩'];
-const COMM_ENTITY_TYPES = ['社區大樓', '鄰里', '商圈單位'];
+const COMM_ENTITY_TYPES = ['社區大樓', '華廈', '公寓', '鄰里', '商圈單位', '公司組織'];
 const SHIFTS = ['24H保全', '日／夜班', '僅日班', '無管理員', '未註明'];
 const MAIL_DROPS = ['可投信', '需經管理室', '不可投信'];
-const MANUAL_ROLES = ['屋主', '買方', '同業配案', '社區窗口', '專業夥伴', '介紹人／親友'];
-const AUTO_ROLES = ['屋主', '買方', '同業配案', '社區窗口'];
+const MANUAL_ROLES = ['屋主', '買方', '配案', '窗口', '專業夥伴', '介紹人／親友'];
+const AUTO_ROLES = ['屋主', '買方', '配案', '窗口'];
 const SELF_SELECT_ROLES = ['專業夥伴', '介紹人／親友'];
-const CONTACT_PERMISSIONS = ['正常聯絡', '暫停聯繫', '明確拒聯'];
+const CONTACT_PERMISSIONS = ['啟用', '暫緩', '封存', '勿擾'];
 const PREFERRED_CHANNELS = ['LINE優先', '電話', '簡訊', '僅寄信', '面訪'];
-const CARE_TIERS = ['VIP核心', '重點經營', '一般人脈', '無定期關懷'];
+const CARE_TIERS = ['VIP核心', '重點經營', '一般人脈', '無定聯繫'];
 const RELATION_TYPES = ['配偶', '子女', '父母', '兄弟姊妹', '繼承人', '代理人', '合夥人', '同事', '其他'];
-const LOG_TYPES = ['電話／LINE', '面談／拜訪', '買方帶看', '出價斡旋', '寄開發信', '調閱謄本／實價', '屋主回報', '節日問候／行情', '狀態異動'];
+const LOG_TYPES = ['電話／LINE', '面談／拜訪', '買方帶看', '出價斡旋', '寄開發信', '調閱謄本／實價', '屋主回報', '節日問候／行情', '狀態異動', '現場判斷'];
 const PURPOSES = ['首購', '換屋', '置產', '節稅', '其他'];
 const BOTTOM_PRICE_SOURCES = ['屋主委託書', '屋主口頭透露', '同事告知', '配案窗口提供', '尚未確認'];
 const BOTTOM_PRICE_CONFIDENCE = ['書面確認', '高可信', '口頭參考', '待查證'];
 const PHONE_LABELS = ['手機', '公司', '市話', '住家', '秘書／家人', '傳真', '其他'];
-const HOUSE_RELATED_ROLES = ['中間人', '同業仲介', '介紹人', '代理人', '專業夥伴', '其他'];
+const HOUSE_RELATED_ROLES = ['中間人', '同業仲介', '承辦窗口', '介紹人', '代理人', '專業夥伴', '其他'];
 const PARKING_FILTER_OPTIONS = ['全部', '有車位', '坡平', '機械', '坡機', '無'];
 const REQUIRED_TABLES = [
   'communities', 'contacts', 'houses', 'devCases', 'letterHistory',
@@ -51,7 +51,10 @@ const REQUIRED_TABLES = [
 
 const SRC_CLS = { '個人': 'tint-success', '公司': 'tint-primary', '配案': 'tint-warning' };
 const ROLE_CLS = { '全泡': 'tint-success', '出案': 'tint-primary', '出客': 'tint-warning' };
-const PERM_CLS = { '正常聯絡': 'tint-success', '暫停聯繫': 'tint-warning', '明確拒聯': 'tint-error' };
+const PERM_CLS = {
+  '啟用': 'tint-success', '暫緩': 'tint-warning', '封存': 'tint-muted', '勿擾': 'tint-error',
+  '正常聯絡': 'tint-success', '暫停聯繫': 'tint-warning', '明確拒聯': 'tint-error',
+};
 const URGENCY_CLS = { '高': 'tint-error', '中': 'tint-warning', '低': 'tint-muted' };
 const LISTING_ST_CLS = { '銷售中': 'tint-primary', '收斡議價中': 'tint-warning', '暫停銷售': 'tint-muted', '已成交': 'tint-success', '委託到期／撤案': 'tint-error' };
 
@@ -936,8 +939,171 @@ function pruneOrphanedActivityLogs(d) {
     const hasLiveListing = Boolean(log.listingId);
     const hasLiveRef = Boolean(log.refId && log.refType && live[log.refType]?.has(log.refId));
     const hasLiveScout = Boolean(log.refType === 'scoutMission' && (log.refId || log.scoutMissionId));
-    return hasLiveContact || hasLiveHouse || hasLiveComm || hasLiveListing || hasLiveRef || hasLiveScout;
+    const hasLiveLinkedRef = Array.isArray(log.linkedRefs) && log.linkedRefs.some((r) => (
+      r && r.id && ((r.type === 'scoutMission') || (live[r.type] && live[r.type].has(r.id)))
+    ));
+    return hasLiveContact || hasLiveHouse || hasLiveComm || hasLiveListing || hasLiveRef || hasLiveScout || hasLiveLinkedRef;
   });
+  return d;
+}
+
+// =========================================================================
+// 2.6 v2.0.0 統一流水編號引擎（C / U / A / AT / S / M 與 {C}-A/B/C 缺位補齊）
+// =========================================================================
+function normalizeContactPermission(val) {
+  const s = String(val || '').trim();
+  if (s === '正常聯絡' || s === '啟用') return '啟用';
+  if (s === '暫停聯繫' || s === '暫緩') return '暫緩';
+  if (s === '封存') return '封存';
+  if (s === '明確拒聯' || s === '勿擾') return '勿擾';
+  return '啟用';
+}
+
+function normalizeCareTier(val) {
+  const s = String(val || '').trim();
+  if (s === '無定期關懷' || s === '無定聯繫') return '無定聯繫';
+  if (CARE_TIERS.includes(s)) return s;
+  return '一般人脈';
+}
+
+function formatSeqCode(prefix, num) {
+  const n = Math.max(1, Number(num) || 1);
+  return `${prefix}${String(n).padStart(3, '0')}`;
+}
+
+function parseSeqCodeNum(code, prefix) {
+  const s = String(code || '').trim();
+  const re = new RegExp(`^${prefix}(\\d+)$`);
+  const m = s.match(re);
+  return m ? Number(m[1]) : 0;
+}
+
+function demandIdxToLetters(idx) {
+  let n = Math.max(0, Number(idx) || 0);
+  let out = '';
+  while (true) {
+    out = String.fromCharCode(65 + (n % 26)) + out;
+    n = Math.floor(n / 26) - 1;
+    if (n < 0) break;
+  }
+  return out;
+}
+
+function allocateDemandCode(buyerContactId, targetDb = null, excludeDemandId = '') {
+  const d = targetDb || (typeof db !== 'undefined' ? db : null);
+  if (!d || !buyerContactId) return '';
+  const contact = (d.contacts || []).find((c) => c.id === buyerContactId);
+  const baseCode = String(contact?.code || '').trim();
+  if (!baseCode) return '';
+  const used = new Set();
+  const prefix = `${baseCode}-`;
+  (d.buyerDemands || []).forEach((dm) => {
+    if (!dm || dm.id === excludeDemandId || dm.buyerContactId !== buyerContactId) return;
+    const c = String(dm.code || '').trim();
+    if (c.startsWith(prefix)) {
+      const suf = c.slice(prefix.length);
+      if (/^[A-Z]+$/.test(suf)) used.add(suf);
+    }
+  });
+  for (let i = 0; i < 702; i++) {
+    const letters = demandIdxToLetters(i);
+    if (!used.has(letters)) return `${prefix}${letters}`;
+  }
+  return `${prefix}${used.size + 1}`;
+}
+
+function getHouseDisplayCode(h, targetDb = null) {
+  if (!h) return '';
+  if (h.code) return h.code;
+  if (h.tempCode) return h.tempCode;
+  const d = targetDb || (typeof db !== 'undefined' ? db : null);
+  if (d) {
+    const dv = (d.devCases || []).find((x) => x.houseId === h.id && x.code);
+    if (dv?.code) return dv.code;
+  }
+  return '';
+}
+
+function ensureEntityCodes(d) {
+  if (!d || typeof d !== 'object') return d;
+  if (!d.meta || typeof d.meta !== 'object') d.meta = {};
+  const seq = (d.meta.codeSeq && typeof d.meta.codeSeq === 'object') ? d.meta.codeSeq : {};
+  ['C', 'U', 'A', 'AT', 'S'].forEach((p) => { seq[p] = Math.max(0, Number(seq[p]) || 0); });
+
+  const chronoOrder = (arr) => [...(arr || [])].sort((a, b) => {
+    const ca = String(a?.createdAt || '');
+    const cb = String(b?.createdAt || '');
+    return ca.localeCompare(cb);
+  });
+
+  // 1) C 人員表 -> C001...（超過 999 自然往左進位 C1000）
+  (d.contacts || []).forEach((c) => { seq.C = Math.max(seq.C, parseSeqCodeNum(c?.code, 'C')); });
+  chronoOrder(d.contacts).forEach((c) => {
+    if (c && !parseSeqCodeNum(c.code, 'C')) {
+      seq.C += 1;
+      c.code = formatSeqCode('C', seq.C);
+    }
+  });
+
+  // 2) U 單位表 -> U001...
+  (d.communities || []).forEach((u) => { seq.U = Math.max(seq.U, parseSeqCodeNum(u?.code, 'U')); });
+  chronoOrder(d.communities).forEach((u) => {
+    if (u && !parseSeqCodeNum(u.code, 'U')) {
+      seq.U += 1;
+      u.code = formatSeqCode('U', seq.U);
+    }
+  });
+
+  // 3) AT 開發單（暫存物件）-> AT001...
+  (d.devCases || []).forEach((dv) => { seq.AT = Math.max(seq.AT, parseSeqCodeNum(dv?.code, 'AT')); });
+  chronoOrder(d.devCases).forEach((dv) => {
+    if (dv && !parseSeqCodeNum(dv.code, 'AT')) {
+      seq.AT += 1;
+      dv.code = formatSeqCode('AT', seq.AT);
+    }
+  });
+
+  // 4) S 銷售單 -> S001...
+  (d.listings || []).forEach((l) => { seq.S = Math.max(seq.S, parseSeqCodeNum(l?.code, 'S')); });
+  chronoOrder(d.listings).forEach((l) => {
+    if (l && !parseSeqCodeNum(l.code, 'S')) {
+      seq.S += 1;
+      l.code = formatSeqCode('S', seq.S);
+    }
+  });
+
+  // 5) A 物件表（正式主檔）-> A001...；僅存在開發單者先持 tempCode = AT001，簽回進入銷售即升級 A 編號
+  const listedHouseIds = new Set((d.listings || []).map((l) => l.houseId).filter(Boolean));
+  const devCodeByHouse = new Map();
+  (d.devCases || []).forEach((dv) => {
+    if (dv?.houseId && dv.code && !devCodeByHouse.has(dv.houseId)) devCodeByHouse.set(dv.houseId, dv.code);
+  });
+  (d.houses || []).forEach((h) => { seq.A = Math.max(seq.A, parseSeqCodeNum(h?.code, 'A')); });
+  chronoOrder(d.houses).forEach((h) => {
+    if (!h) return;
+    if (devCodeByHouse.has(h.id) && !h.tempCode) {
+      h.tempCode = devCodeByHouse.get(h.id);
+    }
+    const isDevOnly = devCodeByHouse.has(h.id) && !listedHouseIds.has(h.id);
+    if (!isDevOnly && !parseSeqCodeNum(h.code, 'A')) {
+      seq.A += 1;
+      h.code = formatSeqCode('A', seq.A);
+    }
+  });
+
+  // 6) 購屋需求 -> {C001}-A/B/C（非流水號・缺位補齊規則）
+  const contactCodeById = new Map((d.contacts || []).map((c) => [c.id, c.code || '']));
+  chronoOrder(d.buyerDemands).forEach((dm) => {
+    if (!dm || !dm.buyerContactId) return;
+    const baseCode = contactCodeById.get(dm.buyerContactId) || '';
+    if (!baseCode) return;
+    const validRe = new RegExp(`^${baseCode}-[A-Z]+$`);
+    if (!validRe.test(String(dm.code || '').trim())) {
+      dm.code = allocateDemandCode(dm.buyerContactId, d, dm.id);
+    }
+  });
+
+  d.meta.codeSeq = seq;
   return d;
 }
 
@@ -1049,8 +1215,15 @@ function normalizeListingBottomMeta(d) {
     else cm.relatedCommunityIds = [...new Set(cm.relatedCommunityIds.filter((cid) => cid && cid !== cm.id && commIdSet.has(cid)))];
   });
   (d.contacts || []).forEach((c) => {
+    c.contactPermission = normalizeContactPermission(c.contactPermission);
+    c.careTier = normalizeCareTier(c.careTier);
+    if (c.careCycleDays === undefined || c.careCycleDays === null || Number.isNaN(Number(c.careCycleDays))) {
+      c.careCycleDays = 0;
+    } else {
+      c.careCycleDays = Math.max(0, Number(c.careCycleDays) || 0);
+    }
     if (Array.isArray(c.manualRoles)) {
-      c.manualRoles = [...new Set(c.manualRoles.map((r) => (r === '同業／配案' ? '同業配案' : r)))];
+      c.manualRoles = [...new Set(c.manualRoles.map((r) => (r === '同業／配案' || r === '同業配案' ? '配案' : (r === '社區窗口' ? '窗口' : r))))];
     }
     if (!Array.isArray(c.specialDates)) {
       c.specialDates = [];
@@ -1077,6 +1250,7 @@ function normalizeListingBottomMeta(d) {
     if (typeof log.communityId !== 'string') log.communityId = '';
     if (typeof log.listingId !== 'string') log.listingId = '';
     if (typeof log.viewerLabel !== 'string') log.viewerLabel = '';
+    if (!Array.isArray(log.linkedRefs)) log.linkedRefs = [];
     // Legacy backward compatibility: backfill communityId / listingId from refType/refId
     if (!log.communityId && log.refType === 'community' && log.refId) log.communityId = log.refId;
     if (!log.listingId && log.refType === 'listing' && log.refId) log.listingId = log.refId;
@@ -1091,6 +1265,7 @@ function normalizeListingBottomMeta(d) {
     if (typeof r.dueTime !== 'string') r.dueTime = '';
   });
   pruneOrphanedActivityLogs(d);
+  ensureEntityCodes(d);
   return d;
 }
 
@@ -1151,6 +1326,7 @@ let ui = {
   searchRel: '',
   devTimelineFilter: 'all',
   listingTimelineFilter: 'all',
+  historyFilter: 'all',    // all | interact | viewing | status_price | scout
   selectedListingId: db.listings[0]?.id || null,
   selectedDemandId: db.buyerDemands[0]?.id || null,
   selectedDevId: db.devCases[0]?.id || null,
@@ -3015,6 +3191,7 @@ function scheduleAutoCloudPush() {
 function persist(msg, opts) {
   const o = opts || {};
   if (!db.meta) db.meta = {};
+  ensureEntityCodes(db);
   db.meta.updatedAt = todayStr();
   if (!o.keepRev) db.meta.updatedAtMs = Date.now();
   try {
@@ -3089,16 +3266,21 @@ function getHouseAssetTag(h) {
   return { code, regBadge, full: regBadge ? `${code}（${regBadge}）` : code };
 }
 
+// v2.0.0 配案亮燈判定：公司庫存亮綠燈，非公司／非本人物件同業亮紅燈
+function getContactPartnerLight(contactId) {
+  const hasCompany = db.listings.some((l) => l.source === '公司' && l.sourceRefId === contactId);
+  const hasExternal = db.listings.some((l) => l.source === '配案' && l.sourceRefId === contactId)
+    || db.buyerDemands.some((d) => d.partnerContactId === contactId)
+    || db.houses.some((h) => (h.relatedContacts || []).some((rc) => rc.contactId === contactId && ['同業仲介', '承辦窗口', '中間人'].includes(rc.role)));
+  return { hasCompany, hasExternal, any: hasCompany || hasExternal };
+}
+
 function getDerivedRoles(contactId) {
   const roles = new Set();
   if (db.houses.some((h) => (h.owners || []).some((o) => o.contactId === contactId))) roles.add('屋主');
   if (db.buyerDemands.some((d) => d.buyerContactId === contactId)) roles.add('買方');
-  if (
-    db.listings.some((l) => l.sourceRefId === contactId) ||
-    db.buyerDemands.some((d) => d.partnerContactId === contactId) ||
-    db.houses.some((h) => (h.relatedContacts || []).some((rc) => rc.contactId === contactId && ['同業仲介', '承辦窗口'].includes(rc.role)))
-  ) roles.add('同業配案');
-  if (db.communities.some((c) => (c.contactIds || []).includes(contactId))) roles.add('社區窗口');
+  if (getContactPartnerLight(contactId).any) roles.add('配案');
+  if (db.communities.some((c) => (c.contactIds || []).includes(contactId))) roles.add('窗口');
   if (db.contacts.some((c) => c.referredByContactId === contactId)) roles.add('介紹人／親友');
   return [...roles];
 }
@@ -3115,7 +3297,9 @@ function getContactStats(contactId) {
   const sellerDeals = db.listings.filter((l) => l.status === '已成交' && (getHouse(l.houseId)?.owners || []).some((o) => o.contactId === contactId)).length;
   const buyerDeals = db.buyerDemands.filter((d) => d.status === '已成交' && d.buyerContactId === contactId).length;
   const referralCount = db.contacts.filter((c) => c.referredByContactId === contactId).length;
-  const logs = db.activityLogs.filter((l) => (l.contactIds || []).includes(contactId)).sort((a, b) => b.date.localeCompare(a.date));
+  const logs = db.activityLogs
+    .filter((l) => (l.contactIds || []).includes(contactId) || (l.refType === 'contact' && l.refId === contactId) || (Array.isArray(l.linkedRefs) && l.linkedRefs.some((r) => r.type === 'contact' && r.id === contactId)))
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
   const daysSince = logs.length ? Math.max(0, -diffDaysFromToday(logs[0].date)) : null;
   return { houseCount, closedDealCount: sellerDeals + buyerDeals, referralCount, daysSince };
 }
@@ -4535,10 +4719,10 @@ function openDataModal() {
 
         <!-- Collapsible Setup Guide + Copyable GAS Code -->
         <details class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 text-xs">
-          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">GAS設定與v1.1.9相容教學（沿用v1.1.7腳本）</summary>
+          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">GAS設定與v2.0.0相容教學（沿用v1.1.7腳本）</summary>
           <div class="mt-2.5 space-y-2 text-[var(--muted-foreground)] leading-relaxed">
             <div class="p-2.5 rounded-lg tint-warning border border-warning-soft text-[var(--foreground)]">
-              <b>ℹ v1.1.9 雲端相容說明：</b>若你已部署過 <b>v1.1.7 <code>Code.gs</code></b>，本次 v1.1.9 <b>無需重新部署 GAS</b>！若仍為舊版，請複製下方最新版 <code>Code.gs</code> 並執行「<b>部署 → 管理部署作業 → 建立新版本</b>」（啟用首次同步防覆蓋＋覆蓋前快照）。
+              <b>ℹ v2.0.0 雲端相容說明：</b>若你已部署過 <b>v1.1.7 <code>Code.gs</code></b>，本次 v2.0.0 <b>無需重新部署 GAS</b>，且既有的雲端資料載入時會自動補齊 <code>C/U/A/AT/S</code> 與 <code>C-A</code> 流水編號！若仍為更舊版，請複製下方最新版 <code>Code.gs</code> 並執行「<b>部署 → 管理部署作業 → 建立新版本</b>」。
             </div>
             <ol class="list-decimal pl-4 space-y-1">
               <li>打開 <a href="https://script.google.com/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] font-semibold underline">script.google.com</a>（登入你的 Google 帳號）→ 進入既有專案（或點「新專案」）。</li>
@@ -4844,7 +5028,7 @@ function openDataModal() {
     ui.selectedHouseId = db.houses[0]?.id || null;
     ui.selectedCommId = db.communities[0]?.id || null;
     ui.selectedContactId = db.contacts[0]?.id || null;
-    closeModal(); persist('已還原 v1.1.9 示範資料庫'); render();
+    closeModal(); persist('已還原 v2.0.0 示範資料庫'); render();
   };
   const lockBtn = document.getElementById('btn-lock-device');
   if (lockBtn) {
@@ -8226,7 +8410,7 @@ function openReportShareModal(r, onBackToReport) {
 }
 
 // =========================================================================
-// 12. 外勤隨手拍（cclin-field-scout）單向拉取＋回標串接（v1.1.9）
+// 12. 外勤隨手拍（cclin-field-scout）單向拉取＋回標串接（v2.0.0）
 // 規則：僅存純文字摘要與 Google Drive 連結；絕不寫入 Base64 至 CRM JSON
 // =========================================================================
 const SCOUT_STATUS_FILTERS = ['待轉入', '可開發', '待查證', '待補拍', '已轉CRM', '全部'];
