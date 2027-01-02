@@ -65,9 +65,9 @@ function computeWorkReport(rawStart, rawEnd, opts) {
     return /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= startDate && d <= endDate;
   };
 
-  // v1.1.5：嚴格排除非個人案（公司／配案）的總表自動同步、確認套用與系統狀態異動紀錄
+  // v1.1.5：嚴格排除非個人案（公司／配案）的總表自動同步、確認套用與系統狀態異動紀錄；v1.1.9：排除 1:N 跨開發案轉錄複本避免重複計算
   const allLogsInRange = (db.activityLogs || []).filter((l) =>
-    inRange(l.date || l.createdAt) && !isNonPersonalMasterSyncLog(l)
+    inRange(l.date || l.createdAt) && !isNonPersonalMasterSyncLog(l) && l.isMergedScoutCopy !== true
   );
   const systemLogsInRangeCount = allLogsInRange.filter((l) => l.isSystem === true).length;
   const logsInRange = includeSystem

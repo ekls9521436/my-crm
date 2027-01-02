@@ -4777,6 +4777,183 @@ function getOpenFieldPhotoRemindersForDev(devCaseId) {
   );
 }
 
+const SCOUT_LOG_TYPES = ['現場判斷', '電話／LINE', '查詢紀錄', '備忘紀錄'];
+
+function getScoutContextLogs(missionId) {
+  const mId = String(missionId || '').trim();
+  if (!mId) return [];
+  return (db.activityLogs || [])
+    .filter((l) => l && l.isMergedScoutCopy !== true && ((l.refType === 'scoutMission' && l.refId === mId) || l.scoutMissionId === mId))
+    .sort((a, b) => {
+      const da = `${a.date || ''}|${a.createdAt || ''}`;
+      const dbStr = `${b.date || ''}|${b.createdAt || ''}`;
+      return dbStr.localeCompare(da);
+    });
+}
+
+function mergeScoutContextLogsIntoDevCase(missionId, devCaseId) {
+  const mId = String(missionId || '').trim();
+  const dv = getDevCase(devCaseId);
+  if (!mId || !dv) return 0;
+  const h = getHouse(dv.houseId);
+  const tagPrefix = `【掃街脈絡・${mId}】`;
+  const sourceLogs = getScoutContextLogs(mId);
+  let mergedCount = 0;
+
+  sourceLogs.forEach((src) => {
+    if (src.refType === 'scoutMission') {
+      // 直接轉錄（重新掛載）至目標開發案，並保留 scoutMissionId 以便在掃街頁持續檢視、零重複計數
+      src.refType = 'devCase';
+      src.refId = dv.id;
+      src.scoutMissionId = mId;
+      src.houseId = dv.houseId || '';
+      src.communityId = h?.communityId || '';
+      if (!String(src.note || '').includes(tagPrefix)) {
+        src.note = `${tagPrefix}${src.note || ''}`;
+      }
+      mergedCount++;
+    } else if (src.refType === 'devCase' && src.refId !== dv.id && src.scoutMissionId === mId) {
+      // 若同一掃街任務先前已掛到另一筆開發案，補建一份複本（標記 isMergedScoutCopy 避免報表重複計數）
+      const exists = (db.activityLogs || []).some((x) =>
+        x.refType === 'devCase' && x.refId === dv.id && x.originScoutLogId === src.id
+      );
+      if (!exists) {
+        const noteText = String(src.note || '').includes(tagPrefix) ? src.note : `${tagPrefix}${src.note || ''}`;
+        db.activityLogs.push({
+          id: genId('AL'),
+          date: src.date || todayStr(),
+          type: src.type || '現場判斷',
+          direction: src.direction || '內部紀錄',
+          note: noteText,
+          contactIds: Array.isArray(src.contactIds) ? [...src.contactIds] : [],
+          houseId: dv.houseId || '',
+          communityId: h?.communityId || '',
+          listingId: '',
+          refType: 'devCase',
+          refId: dv.id,
+          scoutMissionId: mId,
+          originScoutLogId: src.id,
+          isMergedScoutCopy: true,
+          isSystem: false,
+          createdAt: src.createdAt || nowIso(),
+        });
+        mergedCount++;
+      }
+    }
+  });
+  return mergedCount;
+}
+
+function openAddScoutLogModal(missionId) {
+  const mId = String(missionId || '').trim();
+  if (!mId) return;
+  const mission = (scoutState.missions || []).find((x) => (x.missionId || x.id) === mId || x.id === mId);
+  const titleText = mission ? mission.title : mId;
+
+  openModal(`
+    <form id="form-scout-log" class="space-y-3.5 text-xs">
+      <div class="flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <h3 class="font-bold text-base">＋ 新增判斷脈絡紀錄</h3>
+          <div class="text-[11px] text-[var(--muted-foreground)] truncate mt-0.5">${esc(mId)}｜${esc(titleText)}</div>
+        </div>
+        <button type="button" data-close="1" class="px-2.5 py-1 rounded-lg border border-[var(--border)] text-xs shrink-0">✕</button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <label class="space-y-1">
+          <span class="font-semibold">日期</span>
+          <input id="sl-date" type="date" value="${todayStr()}" required />
+        </label>
+        <label class="space-y-1">
+          <span class="font-semibold">類型</span>
+          <select id="sl-type">
+            ${SCOUT_LOG_TYPES.map((t) => `<option value="${t}">${t}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+
+      <label class="space-y-1 block">
+        <span class="font-semibold">當時判斷與脈絡（僅存於 CRM，不修改隨手拍原檔）</span>
+        <textarea id="sl-note" rows="4" placeholder="例如：二樓紅布條退色疑似掛很久、巷寬目測可會車、鄰居說屋主已搬去國外..." required></textarea>
+      </label>
+
+      <div class="text-[11px] text-[var(--muted-foreground)] bg-[var(--background)] border border-[var(--border)] rounded-lg px-2.5 py-2">
+        點擊「✓ 轉入新開發案」或「＋ 關聯至既有開發案」時，此處留存的脈絡紀錄會一併並入目標開發案的「歷史交流」。
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2 border-t border-[var(--card-border)]">
+        <button type="button" data-close="1" class="px-3 py-2 rounded-xl border border-[var(--border)]">取消</button>
+        <button type="submit" class="px-4 py-2 rounded-xl font-bold btn-primary">儲存紀錄</button>
+      </div>
+    </form>
+  `);
+
+  document.getElementById('form-scout-log').onsubmit = (e) => {
+    e.preventDefault();
+    const note = document.getElementById('sl-note').value.trim();
+    if (!note) return;
+    const date = document.getElementById('sl-date').value || todayStr();
+    const type = document.getElementById('sl-type').value || '現場判斷';
+    db.activityLogs.push({
+      id: genId('AL'),
+      date,
+      type,
+      direction: '內部紀錄',
+      note,
+      contactIds: [],
+      houseId: '',
+      communityId: '',
+      listingId: '',
+      refType: 'scoutMission',
+      refId: mId,
+      scoutMissionId: mId,
+      isSystem: false,
+      createdAt: nowIso(),
+    });
+    closeModal();
+    persist(`已新增 ${mId} 判斷脈絡紀錄`);
+    render();
+  };
+}
+
+function renderScoutContextTimeline(mission) {
+  if (!mission) return '';
+  const mId = String(mission.missionId || mission.id || '').trim();
+  const logs = getScoutContextLogs(mId);
+
+  return `
+    <section class="pt-4 border-t border-[var(--card-border)] space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="px-2 py-0.5 rounded-md text-[11px] font-bold tint-primary">歷史交流</span>
+          <span class="font-bold text-xs">判斷脈絡紀錄（${logs.length}）</span>
+        </div>
+        <button type="button" data-act="open-add-scout-log" data-mid="${esc(mId)}" class="px-2.5 py-1 rounded-lg text-xs font-bold btn-primary shrink-0 whitespace-nowrap">＋ 新增脈絡紀錄</button>
+      </div>
+      <div class="text-[11px] text-[var(--muted-foreground)]">僅留存於 CRM（不修改隨手拍原檔）；轉入或關聯開發案時會一併並入開發案「歷史交流」。</div>
+      ${logs.length === 0 ? `<div class="text-xs text-[var(--muted-foreground)] py-2">尚無判斷脈絡紀錄。</div>` : logs.map((item) => {
+        const linkedDev = item.refType === 'devCase' ? getDevCase(item.refId) : null;
+        const linkedHouse = linkedDev ? getHouse(linkedDev.houseId) : null;
+        return `
+          <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] text-xs space-y-1.5">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span class="font-semibold">${esc(item.date)}</span>
+                <span class="px-1.5 py-0.5 rounded tint-primary font-semibold">${esc(item.type || '現場判斷')}</span>
+                ${item.direction ? `<span class="text-[var(--muted-foreground)]">${esc(item.direction)}</span>` : ''}
+                ${linkedDev ? `<button type="button" data-act="jump-entity" data-type="devCase" data-id="${linkedDev.id}" class="px-1.5 py-0.5 rounded tint-success font-semibold hover:underline">已轉入：${esc(getHouseDisplayTitle(linkedHouse))}</button>` : ''}
+              </div>
+              <button type="button" data-act="attach-log-contact" data-id="${item.id}" class="px-2 py-0.5 rounded-lg text-[11px] font-bold tint-success border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">✎ 編輯</button>
+            </div>
+            <div class="leading-relaxed whitespace-pre-wrap">${esc(item.note)}</div>
+          </div>
+        `;
+      }).join('')}
+    </section>
+  `;
+}
+
 async function applyScoutLinkToDevCase(mission, devCaseId, opts = {}) {
   const { completePhotoReminders = false, modeLabel = '關聯隨手拍', navigateToDev = false, skipCallback = false } = opts;
   const dv = getDevCase(devCaseId);
@@ -4807,6 +4984,9 @@ async function applyScoutLinkToDevCase(mission, devCaseId, opts = {}) {
     createdAt: nowIso(),
   });
 
+  // 將掃街頁留存的所有判斷脈絡紀錄一併轉錄（並入）目標開發案的 activityLogs
+  const mergedLogCount = mergeScoutContextLogsIntoDevCase(refObj.missionId, dv.id);
+
   let completedRemCount = 0;
   if (completePhotoReminders) {
     const openPhotoRems = getOpenFieldPhotoRemindersForDev(dv.id);
@@ -4832,11 +5012,12 @@ async function applyScoutLinkToDevCase(mission, devCaseId, opts = {}) {
   }
 
   const cbSuffix = (!skipCallback && !cbRes.ok && !cbRes.skipped) ? '（隨手拍回標待重試）' : '';
-  const remSuffix = completedRemCount > 0 ? `，並完成 ${completedRemCount} 筆拍攝待辦` : '';
-  persist(`${alreadyLinked ? '已更新隨手拍紀錄' : `已關聯 ${refObj.missionId}`}${remSuffix}${cbSuffix}`);
+  const mergedSuffix = mergedLogCount > 0 ? `，並轉錄 ${mergedLogCount} 筆脈絡紀錄` : '';
+  const remSuffix = completedRemCount > 0 ? `，完成 ${completedRemCount} 筆拍攝待辦` : '';
+  persist(`${alreadyLinked ? '已更新隨手拍紀錄' : `已關聯 ${refObj.missionId}`}${mergedSuffix}${remSuffix}${cbSuffix}`);
   render();
   if (navigateToDev) resetViewScrollToTop();
-  return { ok: true, alreadyLinked, completedRemCount, callback: cbRes };
+  return { ok: true, alreadyLinked, mergedLogCount, completedRemCount, callback: cbRes };
 }
 
 async function promoteScoutToNewDevCase(mission) {
@@ -5387,6 +5568,8 @@ function renderScoutPanel() {
                 ${sel.rawText ? `<div class="whitespace-pre-wrap text-[var(--muted-foreground)]"><span class="font-bold text-[var(--foreground)]">看板原文：</span>${esc(sel.rawText)}</div>` : ''}
               </div>
             ` : ''}
+
+            ${renderScoutContextTimeline(sel)}
           </div>
         `}
       </div>
@@ -9524,6 +9707,7 @@ function bindEvents() {
       else if (a === 'open-field-photo') { openScheduleFieldPhotoModal(btn.dataset.id); }
       else if (a === 'open-pick-scout') { openPickScoutForDevModal(btn.dataset.id); }
       else if (a === 'unlink-scout-dev') { unlinkScoutFromDevCase(btn.dataset.dev, btn.dataset.mid); }
+      else if (a === 'open-add-scout-log') { openAddScoutLogModal(btn.dataset.mid); }
       else if (a === 'market-reload') { captureMarketListScroll(); loadMarketSummary(true); }
       else if (a === 'open-market-share') { openMarketShareModal(); }
       else if (a === 'toggle-market-valuation') { captureMarketListScroll(); marketSandbox.valuationExpanded = !marketSandbox.valuationExpanded; render(); }

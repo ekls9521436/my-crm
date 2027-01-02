@@ -95,7 +95,11 @@ function renderActivityTimeline(refType, refId, houseId) {
     entries = entries.filter((e) => e.kind === 'log' && classifyListingLogCategory(e.raw) === 'field');
   }
 
-  entries.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  entries.sort((a, b) => {
+    const byDate = String(b.date || '').localeCompare(String(a.date || ''));
+    if (byDate !== 0) return byDate;
+    return String(b.raw?.createdAt || '').localeCompare(String(a.raw?.createdAt || ''));
+  });
 
   const devPill = (val, lbl) => `<button type="button" data-act="set-dev-tl-filter" data-val="${val}" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold transition ${ui.devTimelineFilter === val ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${lbl}</button>`;
   const listPill = (val, lbl) => `<button type="button" data-act="set-listing-tl-filter" data-val="${val}" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold transition ${ui.listingTimelineFilter === val ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${lbl}</button>`;
@@ -437,10 +441,26 @@ function openQuickLogModal(preType, preId) {
   document.getElementById('f-qlog').onsubmit = (e) => {
     e.preventDefault();
     const cid = contactPicker.getValue() || document.getElementById('ql-contact').value;
-    const commId = commPicker.getValue() || document.getElementById('ql-comm').value;
+    let commId = commPicker.getValue() || document.getElementById('ql-comm').value;
     const lid = listingPicker.getValue() || document.getElementById('ql-listing').value;
     let hid = housePicker.getValue() || document.getElementById('ql-house').value;
     if (lid && !hid) hid = getListing(lid)?.houseId || '';
+    if (hid && !commId) commId = getHouse(hid)?.communityId || '';
+    let finalRefType = preType || '';
+    let finalRefId = preId || '';
+    const refCleared = (
+      (finalRefType === 'community' && !commId)
+      || (finalRefType === 'listing' && !lid)
+      || (finalRefType === 'contact' && !cid)
+      || (finalRefType === 'house' && !hid)
+    );
+    if (!finalRefType || !finalRefId || refCleared) {
+      if (lid) { finalRefType = 'listing'; finalRefId = lid; }
+      else if (cid) { finalRefType = 'contact'; finalRefId = cid; }
+      else if (commId) { finalRefType = 'community'; finalRefId = commId; }
+      else if (hid) { finalRefType = 'house'; finalRefId = hid; }
+      else { finalRefType = ''; finalRefId = ''; }
+    }
     const viewerLabel = document.getElementById('ql-viewer').value.trim();
     const note = document.getElementById('ql-note').value.trim();
     const logDate = document.getElementById('ql-date').value || todayStr();
@@ -456,8 +476,8 @@ function openQuickLogModal(preType, preId) {
       houseId: hid,
       communityId: commId,
       listingId: lid,
-      refType: preType || (lid ? 'listing' : (cid ? 'contact' : (commId ? 'community' : (hid ? 'house' : '')))),
-      refId: preId || lid || cid || commId || hid || '',
+      refType: finalRefType,
+      refId: finalRefId,
       isSystem: false,
       createdAt: nowIso(),
     });
@@ -682,7 +702,7 @@ function openAttachContactToLogModal(logId) {
           renderEditModal();
           return;
         }
-        db.activityLogs = db.activityLogs.filter((x) => x.id !== log.id);
+        db.activityLogs = db.activityLogs.filter((x) => x.id !== log.id && x.originScoutLogId !== log.id);
         closeModal();
         persist('已刪除互動紀錄');
         render();
@@ -691,12 +711,17 @@ function openAttachContactToLogModal(logId) {
       document.getElementById('f-edit-log').onsubmit = (e) => {
         e.preventDefault();
         syncDraftFromInputs();
-        const pickedComm = commPicker.getValue() || document.getElementById('el-comm').value;
+        let pickedComm = commPicker.getValue() || document.getElementById('el-comm').value;
         const pickedListing = listingPicker.getValue() || document.getElementById('el-listing').value;
         let pickedHouse = housePicker.getValue() || document.getElementById('el-house').value;
+        const prevHouse = log.houseId || '';
         // Safeguard: binding listingId automatically binds its underlying houseId
         if (pickedListing && !pickedHouse) {
           pickedHouse = getListing(pickedListing)?.houseId || '';
+        }
+        // Only auto-fill communityId when switching to a different house (respect manual clearing on same house)
+        if (pickedHouse && pickedHouse !== prevHouse && !pickedComm) {
+          pickedComm = getHouse(pickedHouse)?.communityId || '';
         }
         log.date = draftDate || todayStr();
         log.type = draftType || LOG_TYPES[0];
@@ -708,11 +733,18 @@ function openAttachContactToLogModal(logId) {
         log.communityId = pickedComm;
         log.listingId = pickedListing;
         log.updatedAt = nowIso();
-        if (!log.refType || !log.refId) {
+        // Keep refType/refId in sync so clearing an association removes ghost entries on that tab
+        const invalidRef = !log.refType || !log.refId
+          || (log.refType === 'community' && pickedComm !== log.refId)
+          || (log.refType === 'listing' && pickedListing !== log.refId)
+          || (log.refType === 'house' && pickedHouse !== log.refId)
+          || (log.refType === 'contact' && !log.contactIds.includes(log.refId));
+        if (invalidRef && log.refType !== 'scoutMission') {
           if (pickedListing) { log.refType = 'listing'; log.refId = pickedListing; }
           else if (log.contactIds.length) { log.refType = 'contact'; log.refId = log.contactIds[0]; }
           else if (pickedComm) { log.refType = 'community'; log.refId = pickedComm; }
           else if (pickedHouse) { log.refType = 'house'; log.refId = pickedHouse; }
+          else { log.refType = ''; log.refId = ''; }
         }
         closeModal();
         persist('已儲存互動紀錄修改');

@@ -527,13 +527,14 @@ function openCompleteReminderModal(remId) {
     const note = document.getElementById('cm-note').value.trim();
     const logId = genId('AL');
     const houseId = r.sourceType === 'listing' ? getListing(r.sourceId)?.houseId : r.sourceType === 'devCase' ? getDevCase(r.sourceId)?.houseId : '';
-    db.activityLogs.push({ id: logId, date: todayStr(), type: r.kind === 'vip_care' ? '節日問候／行情' : '電話／LINE', direction: '主動聯繫', note: `【完成提醒】${note}`, contactIds: r.contactIds || [], houseId: houseId || '', refType: r.sourceType, refId: r.sourceId, isSystem: false, createdAt: nowIso() });
+    const commId = r.sourceType === 'community' ? r.sourceId : (houseId ? (getHouse(houseId)?.communityId || '') : '');
+    db.activityLogs.push({ id: logId, date: todayStr(), type: r.kind === 'vip_care' ? '節日問候／行情' : '電話／LINE', direction: '主動聯繫', note: `【完成提醒】${note}`, contactIds: r.contactIds || [], houseId: houseId || '', communityId: commId, refType: r.sourceType, refId: r.sourceId, isSystem: false, createdAt: nowIso() });
     const completedSnap = { ...r };
     r.status = 'done'; r.completedAt = nowIso(); r.updatedAt = nowIso(); r.gcalEventId = '';
     syncReminderToCalendar('delete', completedSnap);
     const nextDays = Number(document.getElementById('cm-next').value) || 0;
     if (nextDays > 0 && r.sourceType !== 'standalone') {
-      const nextRem = { id: genId('R'), sourceType: r.sourceType, sourceId: r.sourceId, kind: r.kind, dedupKey: r.dedupKey, title: r.title, dueDate: addDays(todayStr(), nextDays), dueTime: r.dueTime || '', gcalEventId: '', contactIds: r.contactIds || [], isContractObligation: r.isContractObligation, status: 'open', snoozeCount: 0, originLogId: logId, completedAt: null, createdAt: nowIso(), updatedAt: nowIso() };
+      const nextRem = { id: genId('R'), sourceType: r.sourceType, sourceId: r.sourceId, kind: r.kind, ...(r.priority ? { priority: r.priority } : {}), dedupKey: r.dedupKey, title: r.title, dueDate: addDays(todayStr(), nextDays), dueTime: r.dueTime || '', gcalEventId: '', contactIds: r.contactIds || [], isContractObligation: r.isContractObligation, status: 'open', snoozeCount: 0, originLogId: logId, completedAt: null, createdAt: nowIso(), updatedAt: nowIso() };
       db.reminders.push(nextRem);
       syncReminderToCalendar('upsert', nextRem);
     }
