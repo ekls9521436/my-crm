@@ -119,7 +119,8 @@ function computeWorkReport(rawStart, rawEnd, opts) {
   logsInRange.forEach((l) => {
     const h = l.houseId ? getHouse(l.houseId) : null;
     const cNames = (l.contactIds || []).map((cid) => getContact(cid)?.name).filter(Boolean).join('、');
-    const targetLabel = [h?.title, cNames].filter(Boolean).join(' · ') || '一般紀錄';
+    const scoutLabel = (l.scoutMissionId || l.refType === 'scoutMission') ? `掃街 ${l.scoutMissionId || l.refId}` : '';
+    const targetLabel = [h?.title, cNames].filter(Boolean).join(' · ') || scoutLabel || '一般紀錄';
     timeline.push({ date: toDay(l.date || l.createdAt), badge: l.type || '互動', kind: 'log', isSystem: Boolean(l.isSystem), title: targetLabel, detail: l.note || '' });
   });
   letters.forEach((lt) => {

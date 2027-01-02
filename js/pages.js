@@ -4774,6 +4774,40 @@ function jumpScoutToMarket(mission) {
   showToast(`已帶入「${city}${district}」市場分析`);
 }
 
+function jumpScoutMission(missionId) {
+  const mId = String(missionId || '').trim();
+  if (!mId) return;
+  ui.tab = 'dev';
+  ui.devSub = 'scout';
+  ui.scoutSearch = '';
+  ui.scoutTypeFilter = '全部';
+  const hit = (scoutState.missions || []).find((x) => x.missionId === mId || x.id === mId);
+  if (hit) {
+    ui.selectedScoutId = hit.id;
+    // 若該任務已轉 CRM 或略過，自動切到對應篩選（全部），避免跳轉後找不到
+    if (ui.scoutStatusFilter === '待轉入' && (hit.status === '已轉CRM' || hit.status === '略過')) {
+      ui.scoutStatusFilter = '全部';
+    } else if (ui.scoutStatusFilter !== '全部' && ui.scoutStatusFilter !== '待轉入' && ui.scoutStatusFilter !== hit.status) {
+      ui.scoutStatusFilter = '全部';
+    }
+    ui.mobileDetailOpen = true;
+    render();
+    resetViewScrollToTop();
+    return;
+  }
+  ui.scoutStatusFilter = '全部';
+  ui.mobileDetailOpen = true;
+  if (isScoutConfigured()) {
+    scoutState.pendingSelectMid = mId;
+    render();
+    fetchScoutMissions({ silent: true });
+    showToast(`正在同步並定位隨手拍任務 ${mId}...`);
+  } else {
+    render();
+    showToast(`尚未連接隨手拍，無法載入任務 ${mId}`);
+  }
+}
+
 function getOpenFieldPhotoRemindersForDev(devCaseId) {
   return (db.reminders || []).filter((r) =>
     r.status === 'open' && r.sourceType === 'devCase' && r.sourceId === devCaseId && r.kind === 'field_photo'
@@ -4983,6 +5017,8 @@ async function applyScoutLinkToDevCase(mission, devCaseId, opts = {}) {
     listingId: '',
     refType: 'devCase',
     refId: dv.id,
+    scoutMissionId: refObj.missionId,
+    folderUrl: refObj.folderUrl || '',
     isSystem: false,
     createdAt: nowIso(),
   });
@@ -5404,7 +5440,12 @@ function renderScoutPanel() {
           <div id="scout-st-filter-bar" class="flex gap-1 overflow-x-auto no-scrollbar pb-0.5">
             ${SCOUT_STATUS_FILTERS.map((s) => {
               const active = (ui.scoutStatusFilter || '待轉入') === s;
-              const label = s === '待轉入' ? `待轉入 (${pendingCount})` : s;
+              const stCount = s === '待轉入'
+                ? pendingCount
+                : (s === '全部' ? all.length : all.filter((x) => x.status === s).length);
+              const label = (s === '待轉入' || s === '已轉CRM' || s === '全部')
+                ? `${s} (${stCount})`
+                : (stCount > 0 ? `${s} (${stCount})` : s);
               return `<button type="button" data-act="scout-st" data-val="${s}" data-active="${active}" class="px-2.5 py-1 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap ${active ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${label}</button>`;
             }).join('')}
           </div>
@@ -5437,8 +5478,11 @@ function renderScoutPanel() {
             </div>
           ` : filtered.length === 0 ? `
             <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 text-center text-xs space-y-2">
-              <div class="text-[var(--muted-foreground)]">目前篩選無符合任務</div>
-              <button type="button" data-act="clear-scout-filters" class="px-3 py-1 rounded-lg font-semibold border border-[var(--border)] hover:border-[var(--primary)]">清除篩選</button>
+              <div class="text-[var(--muted-foreground)]">${(ui.scoutStatusFilter || '待轉入') === '待轉入' && pendingCount === 0 ? `目前無待轉入任務（已同步共 ${all.length} 筆，可查看「已轉CRM」或「全部」）` : '目前篩選無符合任務'}</div>
+              <div class="flex flex-wrap items-center justify-center gap-1.5">
+                ${(ui.scoutStatusFilter || '待轉入') === '待轉入' && all.some((x) => x.status === '已轉CRM') ? `<button type="button" data-act="scout-st" data-val="已轉CRM" class="px-3 py-1 rounded-lg font-semibold tint-primary border border-primary-soft">查看已轉CRM</button>` : ''}
+                <button type="button" data-act="clear-scout-filters" class="px-3 py-1 rounded-lg font-semibold border border-[var(--border)] hover:border-[var(--primary)]">顯示全部</button>
+              </div>
             </div>
           ` : filtered.map((m) => {
             const mt = findScoutCrmMatches(m);
@@ -6015,8 +6059,8 @@ function renderDevCasePanel() {
                         <div class="space-y-1.5">
                           ${sRefs.map((sr) => `
                             <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
-                              <div class="min-w-0">
-                                <div class="font-bold truncate">${esc(sr.title || sr.missionId)}</div>
+                              <div class="min-w-0 flex-1">
+                                <button type="button" data-act="jump-scout" data-mid="${esc(sr.missionId || sr.id)}" class="text-left font-bold text-[var(--primary)] hover:underline truncate block max-w-full cursor-pointer" title="跳轉至「掃街」檢視該任務">${esc(sr.title || sr.missionId)} →</button>
                                 <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(sr.missionId)}${sr.date ? ` · ${esc(sr.date)}` : ''}${sr.type ? ` · ${esc(sr.type)}` : ''}${sr.primaryLocation ? ` · ${esc(sr.primaryLocation)}` : ''}</div>
                               </div>
                               <div class="flex items-center gap-1.5 shrink-0">
@@ -6838,8 +6882,14 @@ function renderRel() {
 // 11. Modals (Deduplication, Promote, Price Drop, Offer, Letter, Share, Complete, Quick Log, Legacy Import)
 // =========================================================================
 function openModal(html) {
-  document.getElementById('modal-box').innerHTML = html;
+  const box = document.getElementById('modal-box');
+  box.innerHTML = html;
   document.getElementById('modal-root').classList.remove('hidden');
+  box.querySelectorAll('[data-close]').forEach((el) => {
+    el.onclick = () => closeModal();
+  });
+  const backdrop = document.getElementById('modal-backdrop');
+  if (backdrop) backdrop.onclick = () => closeModal();
 }
 function closeModal() {
   document.getElementById('modal-root').classList.add('hidden');
@@ -9058,11 +9108,27 @@ function getDeleteImpact(type, id) {
 
 function deleteEntitySafely(type, id) {
   const prevReminders = [...db.reminders];
+  const isScoutTransferSummaryLog = (l) => /【(?:隨手拍轉入開發|關聯隨手拍)】/.test(String(l?.note || ''));
+  const revertOrRemoveDevLog = (l) => {
+    if (l.scoutMissionId && !isScoutTransferSummaryLog(l)) {
+      if (l.isMergedScoutCopy) return false;
+      l.refType = 'scoutMission';
+      l.refId = l.scoutMissionId;
+      l.houseId = '';
+      l.communityId = '';
+      return true;
+    }
+    return false;
+  };
   if (type === 'devCase') {
     db.devCases = db.devCases.filter((x) => x.id !== id);
     db.letterHistory = db.letterHistory.filter((x) => x.devCaseId !== id);
     db.reminders = db.reminders.filter((r) => !(r.sourceType === 'devCase' && r.sourceId === id));
     db.listings.forEach((l) => { if (l.sourceDevCaseId === id) l.sourceDevCaseId = ''; });
+    db.activityLogs = (db.activityLogs || []).filter((l) => {
+      if (l.refType === 'devCase' && l.refId === id) return revertOrRemoveDevLog(l);
+      return true;
+    });
     ui.selectedDevId = db.devCases[0]?.id || null;
   } else if (type === 'house') {
     const devIds = new Set(db.devCases.filter((d) => d.houseId === id).map((d) => d.id));
@@ -9080,13 +9146,50 @@ function deleteEntitySafely(type, id) {
       (r.sourceType === 'listing' && listIds.has(r.sourceId)) ||
       (r.sourceType === 'match' && matchIds.has(r.sourceId))
     ));
+    db.activityLogs = (db.activityLogs || []).filter((l) => {
+      if (l.refType === 'devCase' && devIds.has(l.refId)) return revertOrRemoveDevLog(l);
+      if (l.houseId === id || (l.refType === 'house' && l.refId === id) || (l.refType === 'listing' && listIds.has(l.refId))) {
+        if (l.scoutMissionId && !isScoutTransferSummaryLog(l)) return revertOrRemoveDevLog(l);
+        if ((l.contactIds || []).length > 0 || l.communityId) {
+          l.houseId = '';
+          if (listIds.has(l.listingId)) l.listingId = '';
+          if (l.refType === 'house' || l.refType === 'listing') {
+            if (l.communityId) { l.refType = 'community'; l.refId = l.communityId; }
+            else if ((l.contactIds || []).length > 0) { l.refType = 'contact'; l.refId = l.contactIds[0]; }
+            else { l.refType = ''; l.refId = ''; }
+          }
+          return true;
+        }
+        return false;
+      }
+      if (listIds.has(l.listingId)) l.listingId = '';
+      return true;
+    });
     ui.selectedHouseId = db.houses[0]?.id || null;
     ui.selectedDevId = db.devCases[0]?.id || null;
     ui.selectedListingId = db.listings[0]?.id || null;
   } else if (type === 'community') {
     db.communities = db.communities.filter((x) => x.id !== id);
+    db.communities.forEach((cm) => {
+      if (Array.isArray(cm.relatedCommunityIds)) {
+        cm.relatedCommunityIds = cm.relatedCommunityIds.filter((rid) => rid !== id);
+      }
+    });
     db.houses.forEach((h) => { if (h.communityId === id) h.communityId = ''; });
     db.reminders = db.reminders.filter((r) => !(r.sourceType === 'community' && r.sourceId === id));
+    db.activityLogs = (db.activityLogs || []).filter((l) => {
+      if (l.communityId === id) l.communityId = '';
+      if (l.refType === 'community' && l.refId === id) {
+        if (l.houseId || l.listingId || (l.contactIds || []).length > 0) {
+          if (l.listingId) { l.refType = 'listing'; l.refId = l.listingId; }
+          else if ((l.contactIds || []).length > 0) { l.refType = 'contact'; l.refId = l.contactIds[0]; }
+          else { l.refType = 'house'; l.refId = l.houseId; }
+          return true;
+        }
+        return false;
+      }
+      return true;
+    });
     ui.selectedCommId = db.communities[0]?.id || null;
   } else if (type === 'contact') {
     const demandIds = new Set(db.buyerDemands.filter((d) => d.buyerContactId === id).map((d) => d.id));
@@ -9112,6 +9215,18 @@ function deleteEntitySafely(type, id) {
       (r.sourceType === 'match' && matchIds.has(r.sourceId))
     ));
     db.reminders.forEach((r) => { if (Array.isArray(r.contactIds)) r.contactIds = r.contactIds.filter((cid) => cid !== id); });
+    db.activityLogs = (db.activityLogs || []).filter((l) => {
+      if (Array.isArray(l.contactIds)) l.contactIds = l.contactIds.filter((cid) => cid !== id);
+      if (l.refType === 'contact' && l.refId === id) {
+        if (l.listingId) { l.refType = 'listing'; l.refId = l.listingId; return true; }
+        if (l.houseId) { l.refType = 'house'; l.refId = l.houseId; return true; }
+        if (l.communityId) { l.refType = 'community'; l.refId = l.communityId; return true; }
+        if ((l.contactIds || []).length > 0) { l.refId = l.contactIds[0]; return true; }
+        return false;
+      }
+      if (l.refType === 'demand' && demandIds.has(l.refId)) return false;
+      return true;
+    });
     ui.selectedContactId = db.contacts[0]?.id || null;
     ui.selectedDemandId = db.buyerDemands[0]?.id || null;
   } else if (type === 'listing') {
@@ -9125,6 +9240,16 @@ function deleteEntitySafely(type, id) {
       (r.sourceType === 'listing' && r.sourceId === id) ||
       (r.sourceType === 'match' && matchIds.has(r.sourceId))
     ));
+    db.activityLogs = (db.activityLogs || []).filter((l) => {
+      if (l.listingId === id) l.listingId = '';
+      if (l.refType === 'listing' && l.refId === id) {
+        if (l.houseId) { l.refType = 'house'; l.refId = l.houseId; return true; }
+        if (l.communityId) { l.refType = 'community'; l.refId = l.communityId; return true; }
+        if ((l.contactIds || []).length > 0) { l.refType = 'contact'; l.refId = l.contactIds[0]; return true; }
+        return false;
+      }
+      return true;
+    });
     ui.selectedListingId = db.listings[0]?.id || null;
   } else if (type === 'demand') {
     const matchIds = new Set(db.matches.filter((m) => m.demandId === id).map((m) => m.id));
@@ -9135,6 +9260,7 @@ function deleteEntitySafely(type, id) {
       (r.sourceType === 'demand' && r.sourceId === id) ||
       (r.sourceType === 'match' && matchIds.has(r.sourceId))
     ));
+    db.activityLogs = (db.activityLogs || []).filter((l) => !(l.refType === 'demand' && l.refId === id));
     ui.selectedDemandId = db.buyerDemands[0]?.id || null;
   }
   const remainingIds = new Set(db.reminders.map((r) => r.id));
@@ -9723,6 +9849,7 @@ function bindEvents() {
       else if (a === 'open-pick-scout') { openPickScoutForDevModal(btn.dataset.id); }
       else if (a === 'unlink-scout-dev') { unlinkScoutFromDevCase(btn.dataset.dev, btn.dataset.mid); }
       else if (a === 'open-add-scout-log') { openAddScoutLogModal(btn.dataset.mid); }
+      else if (a === 'jump-scout') { jumpScoutMission(btn.dataset.mid); }
       else if (a === 'market-reload') { captureMarketListScroll(); loadMarketSummary(true); }
       else if (a === 'open-market-share') { openMarketShareModal(); }
       else if (a === 'toggle-market-valuation') { captureMarketListScroll(); marketSandbox.valuationExpanded = !marketSandbox.valuationExpanded; render(); }

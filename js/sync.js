@@ -935,7 +935,8 @@ function pruneOrphanedActivityLogs(d) {
     const hasLiveComm = Boolean(log.communityId);
     const hasLiveListing = Boolean(log.listingId);
     const hasLiveRef = Boolean(log.refId && log.refType && live[log.refType]?.has(log.refId));
-    return hasLiveContact || hasLiveHouse || hasLiveComm || hasLiveListing || hasLiveRef;
+    const hasLiveScout = Boolean(log.refType === 'scoutMission' && (log.refId || log.scoutMissionId));
+    return hasLiveContact || hasLiveHouse || hasLiveComm || hasLiveListing || hasLiveRef || hasLiveScout;
   });
   return d;
 }
@@ -1202,7 +1203,7 @@ let cloudCfg = loadCloudCfg();
 let cloudSyncTimer = null;
 let cloudState = { status: 'idle', message: '', inFlight: false, conflictData: null };
 // 隨手拍任務暫存於記憶體（絕不寫入 db / C.C.LIN_CRM_LIVE.json，絕不保存照片 Base64）
-let scoutState = { status: 'idle', message: '', inFlight: false, missions: [], lastLoadedAt: '' };
+let scoutState = { status: 'idle', message: '', inFlight: false, missions: [], lastLoadedAt: '', pendingSelectMid: '' };
 
 function saveCloudCfg() {
   try {
@@ -1224,12 +1225,26 @@ async function scoutRequest(payload, overrideCfg = null) {
   if (!targetUrl.startsWith('http') || !targetToken) {
     throw new Error('尚未設定外勤隨手拍 GAS 網址或存取密鑰');
   }
-  const resp = await fetch(targetUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ ...(payload || {}), token: targetToken }),
-    redirect: 'follow',
-  });
+  const hasAbort = typeof AbortController !== 'undefined';
+  const controller = hasAbort ? new AbortController() : null;
+  const timer = hasAbort ? setTimeout(() => { try { controller.abort(); } catch (_) {} }, 25000) : null;
+  let resp;
+  try {
+    resp = await fetch(targetUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ ...(payload || {}), token: targetToken }),
+      redirect: 'follow',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } catch (netErr) {
+    if (netErr && netErr.name === 'AbortError') {
+      throw new Error('隨手拍 API 連線逾時（25 秒），請稍後重試');
+    }
+    throw netErr;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
   const txt = await resp.text();
   let json;
   try {
@@ -8413,16 +8428,27 @@ async function fetchScoutMissions(opts = {}) {
     cloudCfg.lastScoutSyncAt = stamp;
     saveCloudCfg();
     if (!silent) showToast(`✓ 已同步隨手拍 ${normalized.length} 筆任務`);
-    if (typeof render === 'function' && ui.tab === 'dev' && ui.devSub === 'scout') render();
+    if (scoutState.pendingSelectMid) {
+      const targetMid = scoutState.pendingSelectMid;
+      scoutState.pendingSelectMid = '';
+      const hit = normalized.find((x) => x.missionId === targetMid || x.id === targetMid);
+      if (hit) {
+        ui.selectedScoutId = hit.id;
+        ui.scoutStatusFilter = '全部';
+        ui.scoutTypeFilter = '全部';
+        ui.scoutSearch = '';
+      }
+    }
     return { ok: true, count: normalized.length };
   } catch (err) {
     scoutState.status = 'error';
     scoutState.message = err?.message || '隨手拍同步失敗';
     if (!silent) showToast(`隨手拍同步失敗：${scoutState.message}`);
-    if (typeof render === 'function' && ui.tab === 'dev' && ui.devSub === 'scout') render();
     return { ok: false, error: scoutState.message };
   } finally {
+    // 務必先解除 inFlight 再 render，避免「同步」按鈕永久停留在 disabled / 同步中
     scoutState.inFlight = false;
+    if (typeof render === 'function' && ui.tab === 'dev' && ui.devSub === 'scout') render();
   }
 }
 

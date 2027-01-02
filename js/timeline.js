@@ -131,7 +131,18 @@ function renderActivityTimeline(refType, refId, houseId) {
         const linkedHouse = item.houseId ? getHouse(item.houseId) : null;
         const linkedListing = item.listingId ? getListing(item.listingId) : null;
         const linkedListingHouse = linkedListing ? getHouse(linkedListing.houseId) : null;
-        const hasTags = linkedContacts.length || item.viewerLabel || linkedComm || linkedHouse || linkedListing;
+        const rawNoteStr = String(item.note || '');
+        const legacyMidMatch = rawNoteStr.match(/【(?:隨手拍轉入開發|關聯隨手拍)】\s*([A-Za-z0-9_-]+)/)
+          || rawNoteStr.match(/【掃街脈絡・([A-Za-z0-9_-]+)】/);
+        const scoutMid = String(
+          item.raw?.scoutMissionId
+          || (item.raw?.refType === 'scoutMission' ? item.raw?.refId : '')
+          || (legacyMidMatch ? legacyMidMatch[1] : '')
+        ).trim();
+        const folderMatch = rawNoteStr.match(/https?:\/\/drive\.google\.com\/[^\s\n]+/);
+        const scoutFolderUrl = String(item.raw?.folderUrl || (folderMatch ? folderMatch[0] : '')).trim();
+        const validFolderUrl = /^https?:\/\//i.test(scoutFolderUrl) ? scoutFolderUrl : '';
+        const hasTags = linkedContacts.length || item.viewerLabel || linkedComm || linkedHouse || linkedListing || scoutMid || validFolderUrl;
 
         return `
           <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--card-border)] text-xs space-y-1.5">
@@ -150,9 +161,11 @@ function renderActivityTimeline(refType, refId, houseId) {
                 ${linkedComm ? `<button type="button" data-act="jump-entity" data-type="community" data-id="${linkedComm.id}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] font-semibold hover:border-[var(--primary)] hover:text-[var(--primary)]">🏢 ${esc(linkedComm.title)}</button>` : ''}
                 ${linkedHouse ? `<button type="button" data-act="jump-entity" data-type="house" data-id="${linkedHouse.id}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] font-semibold hover:border-[var(--primary)] hover:text-[var(--primary)]">🏠 ${esc(getHouseDisplayTitle(linkedHouse))}</button>` : ''}
                 ${linkedListing ? `<button type="button" data-act="jump-entity" data-type="listing" data-id="${linkedListing.id}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--primary)] font-semibold hover:border-[var(--primary)]">📄 ${esc(linkedListing.source)}案・${esc(linkedListingHouse?.title || linkedListing.id)} (${linkedListing.priceAsk}萬)</button>` : ''}
+                ${scoutMid ? `<button type="button" data-act="jump-scout" data-mid="${esc(scoutMid)}" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--card)] border border-primary-soft text-[var(--primary)] font-semibold hover:bg-[var(--primary-light)]">📸 隨手拍 ${esc(scoutMid)} →</button>` : ''}
+                ${validFolderUrl ? `<a href="${esc(validFolderUrl)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--primary)] font-semibold hover:border-[var(--primary)]">📂 開雲端資料夾 ↗</a>` : ''}
               </div>
             ` : ''}
-            <div class="leading-relaxed">${esc(item.note)}</div>
+            <div class="leading-relaxed whitespace-pre-wrap">${esc(item.note)}</div>
           </div>
         `;
       }).join('')}
