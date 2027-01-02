@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.8 — 今日工作台（computeTodayFeed / renderToday / 提醒卡片與提醒編輯彈窗）
+// C.C.LIN.房仲作業系統 v1.1.9 — 今日工作台（computeTodayFeed / renderToday / 提醒卡片、現場拍攝快捷與提醒編輯彈窗）
 
 // =========================================================================
 // 6. Today Dashboard Pipeline (Spec Section 5.4 — STRICT ORDER!)
@@ -218,6 +218,8 @@ function computeTodayFeed() {
     } else if (r.kind === 'dev_followup') {
       const dv = getDevCase(r.sourceId);
       priority = (dv && dv.status === 'A・重點開發') ? 'P1' : 'P2';
+    } else if (r.kind === 'field_photo') {
+      priority = (r.priority === 'P1') ? 'P1' : 'P2';
     } else if (['letter_next_round', 'community_visit'].includes(r.kind)) {
       priority = 'P2';
     } else if (['vip_care', 'birthday'].includes(r.kind)) {
@@ -294,6 +296,7 @@ function renderReminderCard(r) {
           ${r.diff > 3 && r.dueDate ? `<span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-primary">📅 ${esc(r.dueDate)}</span>` : ''}
           ${r.dueTime ? `<span class="px-2 py-0.5 rounded-full text-xs font-semibold tint-primary">⏰ ${esc(r.dueTime)}</span>` : (r.dueDate ? `<span class="px-2 py-0.5 rounded-full text-xs font-medium tint-muted" title="未指定時間，同步至 Google 行事曆預設 21:00–21:30">🌙 21:00</span>` : '')}
           ${r.gcalEventId ? `<span class="px-1.5 py-0.5 rounded-full text-[11px] font-semibold tint-success" title="已同步至「CRM 待辦」副行事曆">📆</span>` : ''}
+          ${r.kind === 'field_photo' ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold tint-accent">📸 現場拍攝</span>` : ''}
           ${r._dndContractWarn ? `<span class="px-2 py-0.5 rounded-full text-xs font-bold tint-error">⚠ 契約義務／對方拒聯</span>` : ''}
         </div>
         ${r.snoozeCount > 0 ? `<span class="text-xs text-[var(--muted-foreground)]">已延 ${r.snoozeCount} 次</span>` : ''}
@@ -312,6 +315,9 @@ function renderReminderCard(r) {
           <button data-act="snooze-rem" data-id="${r.id}" data-days="7" class="px-2 py-1 rounded-lg text-xs border border-[var(--border)] hover:border-[var(--primary)]">下週</button>
           <button data-act="open-edit-rem" data-id="${r.id}" class="px-2 py-1 rounded-lg text-xs font-semibold border border-[var(--border)] text-[var(--muted-foreground)] hover:border-[var(--primary)] hover:text-[var(--primary)]">編輯</button>
           <button data-act="del-rem" data-id="${r.id}" class="px-2 py-1 rounded-lg text-xs font-semibold btn-danger-outline">刪除</button>
+        ` : ''}
+        ${r.kind === 'field_photo' && typeof cloudCfg !== 'undefined' && /^https?:\/\//i.test(String(cloudCfg.scoutAppUrl || '').trim()) ? `
+          <a href="${esc(String(cloudCfg.scoutAppUrl).trim())}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg text-xs font-bold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] whitespace-nowrap">開啟隨手拍 ↗</a>
         ` : ''}
         ${r.sourceType !== 'standalone' ? `
           <button data-act="jump-entity" data-type="${r.sourceType}" data-id="${r.sourceId}" class="px-2 py-1 rounded-lg text-xs font-semibold text-[var(--primary)] hover:underline ml-auto">前往對象 →</button>

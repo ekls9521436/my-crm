@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.8 — 核心分頁（銷售、開發／經營／市調與分享、關係）、各類業務 Modal 與主畫面事件綁定
+// C.C.LIN.房仲作業系統 v1.1.9 — 核心分頁（銷售、開發／掃街／經營／市調與分享、關係）、各類業務 Modal 與主畫面事件綁定
 
 // =========================================================================
 // 8. Render: 2. 銷售 (配對 / 庫存房源 Listing；買方需求統一由「4. 關係」維護)
@@ -1946,7 +1946,7 @@ async function loadMarketSummary(forceReload = false) {
 }
 
 // =========================================================================
-// 市場比較法估價引擎 v1.1.8（A 同社區 → B1 同微型區 Z1–Z4 → B2 相鄰微型區 → B3 同路段／同里 → C 同屋齡帶 → D 行政區）
+// 市場比較法估價引擎 v1.1.9（A 同社區 → B1 同微型區 Z1–Z4 → B2 相鄰微型區 → B3 同路段／同里 → C 同屋齡帶 → D 行政區）
 // 整合市調引擎 V1.1.0：中山 B01 拓撲底圖、spt 特殊交易分級過濾、可比案例純房車位淨化、三指標職責分離
 // =========================================================================
 function resolveCompsDistrictKey(districtName, marketData) {
@@ -2746,6 +2746,40 @@ function openPropDetailFromMarket(ref) {
   }
 }
 
+let __pendingMarketPropAnchor = false;
+
+function scrollMarketToSelectedPropCard() {
+  const applyScroll = () => {
+    try {
+      if (typeof document === 'undefined' || typeof window === 'undefined') return false;
+      const card = document.getElementById('market-selected-prop-card');
+      if (!card || typeof card.getBoundingClientRect !== 'function') return false;
+      const headerEl = document.querySelector('header');
+      const subBarEl = document.querySelector('#app-main .list-sticky-head');
+      const headerH = headerEl && typeof headerEl.getBoundingClientRect === 'function'
+        ? Math.max(0, headerEl.getBoundingClientRect().height || 0)
+        : 56;
+      const subBarH = subBarEl && typeof subBarEl.getBoundingClientRect === 'function'
+        ? Math.max(0, subBarEl.getBoundingClientRect().height || 0)
+        : 44;
+      const rect = card.getBoundingClientRect();
+      const scrollY = window.scrollY || window.pageYOffset || document.documentElement?.scrollTop || 0;
+      const targetY = Math.max(0, Math.round(rect.top + scrollY - headerH - subBarH - 8));
+      if (typeof window.scrollTo === 'function') {
+        window.scrollTo(0, targetY);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+  applyScroll();
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => applyScroll());
+  }
+  setTimeout(applyScroll, 40);
+}
+
 function jumpListingToMarket(listingId) {
   const l = getListing(listingId);
   if (!l) return;
@@ -2770,6 +2804,7 @@ function jumpListingToMarket(listingId) {
   marketSandbox.propOnlyHasMarket = false;
   marketSandbox.propListScrollTop = 0;
   marketSandbox.parkingAdjust = { enabled: false, priceWan: '', ping: '' };
+  __pendingMarketPropAnchor = true;
   ui.tab = 'dev';
   ui.devSub = 'market';
   ui.mobileDetailOpen = false;
@@ -2777,7 +2812,10 @@ function jumpListingToMarket(listingId) {
     loadMarketSummary(false);
   }
   render();
-  resetViewScrollToTop();
+  scrollMarketToSelectedPropCard();
+  if (marketSandbox.status === 'ready') {
+    __pendingMarketPropAnchor = false;
+  }
   showToast(`已帶入「${getHouseDisplayTitle(h)}」市調對照`);
 }
 
@@ -3127,27 +3165,33 @@ function renderCrmCompetitorsCard(compRes, targetUnitPrice) {
 }
 
 function renderDevSubBar(sub) {
+  const isScout = sub === 'scout';
   const isDev = sub === 'devCase';
   const isComm = sub === 'comm';
   const isMarket = sub === 'market';
   const sortDir = isDev ? ui.devSort : ui.commSort;
   const sortAct = isDev ? 'toggle-dev-sort' : 'toggle-comm-sort';
+  const pillCls = (active) => `px-2 sm:px-3 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${active ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}`;
   return `
     <div class="flex items-center justify-between gap-1.5">
       <div class="inline-flex bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5 shrink-0">
-        <button data-act="dev-sub" data-sub="devCase" class="px-3 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${isDev ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">開發</button>
-        <button data-act="dev-sub" data-sub="comm" class="px-3 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${isComm ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">經營</button>
-        <button data-act="dev-sub" data-sub="market" class="px-3 py-1 rounded-md text-xs font-semibold whitespace-nowrap ${isMarket ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)]'}">市調</button>
+        <button data-act="dev-sub" data-sub="scout" class="${pillCls(isScout)}">掃街</button>
+        <button data-act="dev-sub" data-sub="devCase" class="${pillCls(isDev)}">開發</button>
+        <button data-act="dev-sub" data-sub="comm" class="${pillCls(isComm)}">經營</button>
+        <button data-act="dev-sub" data-sub="market" class="${pillCls(isMarket)}">市調</button>
       </div>
-      <div class="flex items-center gap-1.5 shrink-0">
-        ${isMarket ? `
-          <button type="button" data-act="open-market-share" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">🔗 分享</button>
-          <button type="button" data-act="market-reload" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] shrink-0 whitespace-nowrap">↻ 更新行情</button>
+      <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        ${isScout ? `
+          <button type="button" data-act="scout-sync" class="px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap" ${scoutState.inFlight ? 'disabled' : ''}>${scoutState.inFlight ? '同步中' : '<span class="sm:hidden">↻ 同步</span><span class="hidden sm:inline">↻ 同步隨手拍</span>'}</button>
+          <button type="button" data-act="open-scout-settings" class="px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] shrink-0 whitespace-nowrap"><span class="sm:hidden">⚙ 設定</span><span class="hidden sm:inline">⚙ 連線設定</span></button>
+        ` : isMarket ? `
+          <button type="button" data-act="open-market-share" class="px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold tint-primary border border-primary-soft hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">🔗 分享</button>
+          <button type="button" data-act="market-reload" class="px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] shrink-0 whitespace-nowrap"><span class="sm:hidden">↻ 更新</span><span class="hidden sm:inline">↻ 更新行情</span></button>
         ` : `
           <button type="button" data-act="${sortAct}" class="px-2 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] shrink-0 whitespace-nowrap" title="切換最新／最舊排序">${sortDir === 'asc' ? '↑ 最舊' : '↓ 最新'}</button>
           ${isDev
-            ? `<button data-act="open-new-dev" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增開發</button>`
-            : `<button data-act="open-new-comm" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0 whitespace-nowrap">＋ 新增社區</button>`}
+            ? `<button data-act="open-new-dev" class="px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0 whitespace-nowrap"><span class="sm:hidden">＋ 新增</span><span class="hidden sm:inline">＋ 新增開發</span></button>`
+            : `<button data-act="open-new-comm" class="px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0 whitespace-nowrap"><span class="sm:hidden">＋ 社區</span><span class="hidden sm:inline">＋ 新增社區</span></button>`}
         `}
       </div>
     </div>
@@ -3578,7 +3622,7 @@ function renderMarketCalculatorBody(engineReady) {
 
       resultHtml = `
         <div class="pt-1 space-y-2.5">
-          <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs flex flex-wrap gap-x-3 gap-y-1 text-[var(--muted-foreground)]">
+          <div id="market-selected-prop-card" class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs flex flex-wrap gap-x-3 gap-y-1 text-[var(--muted-foreground)]">
             <button type="button" data-act="market-open-prop-detail" data-ref="${esc(chosen.ref)}" class="font-bold text-[var(--primary)] hover:underline underline-offset-2 inline-flex items-center gap-1 text-left w-full sm:w-auto cursor-pointer" title="${chosen.group === 'listing' ? '點擊前往銷售庫存該筆物件詳情' : '點擊前往開發追蹤該筆物件詳情'}">
               <span>📌 ${esc(chosen.title)}</span>
               <span class="text-[11px] font-semibold opacity-75">↗</span>
@@ -4512,9 +4556,848 @@ function openMarketShareModal() {
   renderShareModal();
 }
 
+// =========================================================================
+// 8.5 外勤隨手拍（掃街收件匣）比對、雙軌關聯與現場拍攝排程（v1.1.9）
+// =========================================================================
+function findScoutCrmMatches(mission) {
+  if (!mission) {
+    return {
+      linkedDevCases: [],
+      matchedDevCases: [],
+      pendingPhotoDevCases: [],
+      matchedHouses: [],
+      activeListings: [],
+      matchedContacts: [],
+      hasDuplicate: false,
+      hasCoexistence: false,
+      hasPendingPhoto: false,
+      primaryTargetDevId: '',
+      badges: [],
+    };
+  }
+  const mId = String(mission.missionId || mission.id || '').trim();
+  const phoneKeys = (mission.phones || [mission.phone]).map((p) => normalizePhone(p)).filter((k) => k && k.length >= 6);
+  const locNorm = normalizeAddressKey(mission.city || '', mission.district || '', mission.primaryLocation || '');
+  const locCore = String(mission.primaryLocation || '').replace(/[\s,，\-－之]/g, '').toLowerCase();
+
+  const linkedDevCases = (db.devCases || []).filter((dv) =>
+    Array.isArray(dv.scoutMissionRefs) && dv.scoutMissionRefs.some((r) => (r.missionId || r.id) === mId)
+  );
+
+  const matchedContacts = [];
+  if (phoneKeys.length > 0) {
+    (db.contacts || []).forEach((c) => {
+      const hit = (c.phones || []).some((p) => {
+        const pk = p.phoneKey || normalizePhone(p.raw);
+        return pk && phoneKeys.includes(pk);
+      });
+      if (hit) matchedContacts.push(c);
+    });
+  }
+
+  const matchedHouses = [];
+  const houseIdSet = new Set();
+  const addHouse = (h) => {
+    if (h && !houseIdSet.has(h.id)) {
+      houseIdSet.add(h.id);
+      matchedHouses.push(h);
+    }
+  };
+  if (locCore.length >= 4 || (locNorm && locNorm.split('|')[2])) {
+    const locTail = (locNorm.split('|')[2] || '').trim();
+    (db.houses || []).forEach((h) => {
+      const hKey = h.addressKey || normalizeAddressKey(h.city, h.district, h.addressRaw);
+      const hTail = (hKey.split('|')[2] || '').trim();
+      const hCore = `${h.city || ''}${h.district || ''}${h.addressRaw || ''}`.replace(/[\s,，\-－之]/g, '').toLowerCase();
+      if (locNorm && hKey && locTail.length >= 4 && hKey === locNorm) {
+        addHouse(h);
+      } else if (locTail.length >= 6 && hTail && (hTail.includes(locTail) || locTail.includes(hTail))) {
+        addHouse(h);
+      } else if (locCore.length >= 6 && hCore && (hCore.includes(locCore) || locCore.includes(hCore))) {
+        addHouse(h);
+      }
+    });
+  }
+  if (matchedContacts.length > 0) {
+    const cIds = new Set(matchedContacts.map((c) => c.id));
+    (db.houses || []).forEach((h) => {
+      if ((h.owners || []).some((o) => cIds.has(o.contactId))) addHouse(h);
+    });
+  }
+
+  const activeListings = (db.listings || []).filter((l) =>
+    houseIdSet.has(l.houseId) && ['銷售中', '收斡議價中'].includes(l.status)
+  );
+
+  const matchedDevCases = (db.devCases || []).filter((dv) =>
+    houseIdSet.has(dv.houseId) || linkedDevCases.some((x) => x.id === dv.id)
+  );
+  // 也比對待拍開發單的標題／地址
+  const openPhotoDevIds = new Set(
+    (db.reminders || [])
+      .filter((r) => r.status === 'open' && r.kind === 'field_photo' && r.sourceType === 'devCase')
+      .map((r) => r.sourceId)
+  );
+  const pendingPhotoDevCases = matchedDevCases.filter((dv) => openPhotoDevIds.has(dv.id));
+
+  const hasPendingPhoto = pendingPhotoDevCases.length > 0;
+  const hasCoexistence = activeListings.length > 0;
+  const hasDuplicate = linkedDevCases.length === 0 && (matchedDevCases.length > 0 || matchedHouses.length > 0 || matchedContacts.length > 0);
+
+  const badges = [];
+  if (linkedDevCases.length > 0) badges.push({ text: '✓ 已關聯開發案', cls: 'tint-success' });
+  if (hasPendingPhoto) badges.push({ text: '✓ 對應待拍開發單', cls: 'tint-primary' });
+  if (hasCoexistence) badges.push({ text: '⚠ 同事在售中', cls: 'tint-warning' });
+  if (hasDuplicate && !hasPendingPhoto) badges.push({ text: '⚠ 疑似重複', cls: 'tint-warning' });
+
+  const primaryTargetDevId = pendingPhotoDevCases[0]?.id || linkedDevCases[0]?.id || matchedDevCases[0]?.id || '';
+  return {
+    linkedDevCases,
+    matchedDevCases,
+    pendingPhotoDevCases,
+    matchedHouses,
+    activeListings,
+    matchedContacts,
+    hasDuplicate,
+    hasCoexistence,
+    hasPendingPhoto,
+    primaryTargetDevId,
+    badges,
+  };
+}
+
+function getFilteredScoutMissions() {
+  const all = Array.isArray(scoutState.missions) ? scoutState.missions : [];
+  const pendingCount = all.filter((m) => m.status !== '已轉CRM' && m.status !== '略過').length;
+  const kw = String(ui.scoutSearch || '').trim();
+  const filtered = all.filter((m) => {
+    const st = ui.scoutStatusFilter || '待轉入';
+    if (st === '待轉入') {
+      if (m.status === '已轉CRM' || m.status === '略過') return false;
+    } else if (st !== '全部') {
+      if (m.status !== st) return false;
+    }
+    const tf = ui.scoutTypeFilter || '全部';
+    if (tf !== '全部' && m.type !== tf) return false;
+    if (kw) {
+      return matchMultiKeywords([
+        m.missionId,
+        m.title,
+        m.primaryLocation,
+        m.road,
+        m.district,
+        m.brand,
+        m.contactName,
+        m.phone,
+        ...(m.phones || []),
+        m.rawText,
+        m.summary,
+        m.type,
+      ], kw);
+    }
+    return true;
+  });
+  return { all, pendingCount, filtered };
+}
+
+function buildScoutMissionRef(mission) {
+  return {
+    missionId: String(mission.missionId || mission.id || '').trim(),
+    id: String(mission.id || mission.missionId || '').trim(),
+    date: String(mission.date || '').trim(),
+    title: String(mission.title || '').trim(),
+    type: String(mission.type || '').trim(),
+    primaryLocation: String(mission.primaryLocation || '').trim(),
+    folderUrl: sanitizeScoutRemoteUrl(mission.folderUrl || ''),
+    linkedAt: nowIso(),
+  };
+}
+
+function buildScoutActivityNote(mission, modeLabel = '關聯隨手拍') {
+  const lines = [`【${modeLabel}】${mission.missionId}${mission.date ? `（${mission.date}）` : ''}｜${mission.type}｜${mission.title}`];
+  if (mission.primaryLocation) lines.push(`地點：${mission.primaryLocation}`);
+  if (mission.brand || mission.phone) {
+    lines.push(`看板聯絡：${[mission.brand, mission.contactName, mission.phone].filter(Boolean).join(' ')}`);
+  }
+  const summaryText = mission.summary || (mission.fieldAnalysis?.facts?.[0] || '') || (mission.rawText || '').slice(0, 120);
+  if (summaryText) lines.push(`摘要：${summaryText}`);
+  if (mission.folderUrl) lines.push(`照片資料夾：${mission.folderUrl}`);
+  return lines.join('\n');
+}
+
+function inferCityAndDistrictFromScout(mission) {
+  const loc = `${mission.city || ''}${mission.district || ''}${mission.primaryLocation || ''}`;
+  let district = String(mission.district || '').trim();
+  let city = String(mission.city || '').trim();
+  if (!district && typeof MARKET_TAIPEI_SET !== 'undefined') {
+    for (const d of MARKET_TAIPEI_SET) {
+      if (loc.includes(d)) { district = d; if (!city) city = '台北市'; break; }
+    }
+  }
+  if (!district && typeof MARKET_NTPC_SET !== 'undefined') {
+    for (const d of MARKET_NTPC_SET) {
+      if (loc.includes(d)) { district = d; if (!city) city = '新北市'; break; }
+    }
+  }
+  if (!city && district) city = inferCityFromDistrict(district) || '台北市';
+  return { city: city || '台北市', district: district || '中山區' };
+}
+
+function jumpScoutToMarket(mission) {
+  const { city, district } = inferCityAndDistrictFromScout(mission);
+  if (typeof MARKET_TAIPEI_SET !== 'undefined' && MARKET_TAIPEI_SET.has(district)) {
+    marketSandbox.scope = 'taipei';
+    marketSandbox.selectedTaipeiDist = district;
+  } else if (typeof MARKET_NTPC_SET !== 'undefined' && MARKET_NTPC_SET.has(district)) {
+    marketSandbox.scope = 'ntpc';
+    marketSandbox.selectedNtpcDist = district;
+  } else if (typeof MARKET_TAIWAN_CITIES !== 'undefined' && MARKET_TAIWAN_CITIES.includes(city)) {
+    marketSandbox.scope = 'national';
+    marketSandbox.selectedCity = city;
+  }
+  syncAnalysisDistrictFromDashboard();
+  marketSandbox.calcTab = 'analysis';
+  const defaults = createDefaultMarketSandboxInputs(getDashboardSelectedAreaName() || district);
+  marketSandbox.prop = defaults.prop;
+  if (mission.road || mission.primaryLocation) {
+    marketSandbox.prop.road = mission.road || mission.primaryLocation;
+  }
+  ui.tab = 'dev';
+  ui.devSub = 'market';
+  ui.mobileDetailOpen = false;
+  if (marketSandbox.status === 'idle') loadMarketSummary(false);
+  render();
+  resetViewScrollToTop();
+  showToast(`已帶入「${city}${district}」市場分析`);
+}
+
+function getOpenFieldPhotoRemindersForDev(devCaseId) {
+  return (db.reminders || []).filter((r) =>
+    r.status === 'open' && r.sourceType === 'devCase' && r.sourceId === devCaseId && r.kind === 'field_photo'
+  );
+}
+
+async function applyScoutLinkToDevCase(mission, devCaseId, opts = {}) {
+  const { completePhotoReminders = false, modeLabel = '關聯隨手拍', navigateToDev = false, skipCallback = false } = opts;
+  const dv = getDevCase(devCaseId);
+  if (!dv || !mission) return { ok: false, reason: 'missing' };
+
+  if (!Array.isArray(dv.scoutMissionRefs)) dv.scoutMissionRefs = [];
+  const refObj = buildScoutMissionRef(mission);
+  const alreadyLinked = dv.scoutMissionRefs.some((x) => (x.missionId || x.id) === refObj.missionId);
+  if (!alreadyLinked) {
+    dv.scoutMissionRefs.unshift(refObj);
+  }
+  dv.updatedAt = nowIso();
+
+  const h = getHouse(dv.houseId);
+  db.activityLogs.push({
+    id: genId('AL'),
+    date: mission.date || todayStr(),
+    type: '其他',
+    direction: '內部紀錄',
+    note: buildScoutActivityNote(mission, modeLabel),
+    contactIds: [],
+    houseId: dv.houseId || '',
+    communityId: h?.communityId || '',
+    listingId: '',
+    refType: 'devCase',
+    refId: dv.id,
+    isSystem: false,
+    createdAt: nowIso(),
+  });
+
+  let completedRemCount = 0;
+  if (completePhotoReminders) {
+    const openPhotoRems = getOpenFieldPhotoRemindersForDev(dv.id);
+    openPhotoRems.forEach((rem) => {
+      rem.status = 'done';
+      rem.completedAt = nowIso();
+      rem.updatedAt = nowIso();
+      completedRemCount++;
+      syncReminderToCalendar('delete', rem);
+    });
+  }
+
+  let cbRes = { ok: true, skipped: true };
+  if (!skipCallback) {
+    cbRes = await markScoutMissionImported(mission.id, dv.id);
+  }
+
+  if (navigateToDev) {
+    ui.tab = 'dev';
+    ui.devSub = 'devCase';
+    ui.selectedDevId = dv.id;
+    ui.mobileDetailOpen = true;
+  }
+
+  const cbSuffix = (!skipCallback && !cbRes.ok && !cbRes.skipped) ? '（隨手拍回標待重試）' : '';
+  const remSuffix = completedRemCount > 0 ? `，並完成 ${completedRemCount} 筆拍攝待辦` : '';
+  persist(`${alreadyLinked ? '已更新隨手拍紀錄' : `已關聯 ${refObj.missionId}`}${remSuffix}${cbSuffix}`);
+  render();
+  if (navigateToDev) resetViewScrollToTop();
+  return { ok: true, alreadyLinked, completedRemCount, callback: cbRes };
+}
+
+async function promoteScoutToNewDevCase(mission) {
+  if (!mission) return { ok: false };
+  const now = nowIso();
+  const { city, district } = inferCityAndDistrictFromScout(mission);
+  const addrRaw = mission.primaryLocation || mission.road || '';
+  const houseId = genId('H');
+  const devId = genId('D');
+
+  const newHouse = {
+    id: houseId,
+    title: mission.title || `${district}${mission.type}`,
+    city,
+    district,
+    addressRaw: addrRaw,
+    addressKey: normalizeAddressKey(city, district, addrRaw),
+    buildingRegNo: '',
+    communityId: '',
+    buildingType: '電梯大樓',
+    pingTotal: 0,
+    pingMain: 0,
+    pingAttach: 0,
+    pingCommon: 0,
+    rooms: null,
+    floor: null,
+    floorTotal: null,
+    builtDate: '',
+    hasElevator: '',
+    parkingType: '無',
+    parkingDesc: '',
+    owners: [],
+    relatedContacts: [],
+    note: mission.summary ? `隨手拍摘要：${mission.summary}` : '',
+    createdAt: now,
+    updatedAt: now,
+    archivedAt: null,
+  };
+  db.houses.unshift(newHouse);
+
+  const noteLines = [];
+  if (mission.brand || mission.phone) noteLines.push(`看板聯絡：${[mission.brand, mission.contactName, mission.phone].filter(Boolean).join(' ')}`);
+  if (mission.rawText) noteLines.push(`原文：${mission.rawText}`);
+  if (mission.fieldAnalysis?.toVerify?.length) noteLines.push(`待查證：${mission.fieldAnalysis.toVerify.join('；')}`);
+
+  const newDev = {
+    id: devId,
+    houseId,
+    devSource: '路過／看板',
+    status: mission.status === '可開發' ? 'B・持續追蹤' : 'C・初接觸',
+    ownerName: mission.contactName || mission.brand || '',
+    ownerMotivation: '未接觸',
+    estPriceAsk: Number(String(mission.priceHint || '').replace(/[^\d.]/g, '')) || 0,
+    competitorRef: mission.brand || '',
+    competitorPrice: 0,
+    competitorUrl: '',
+    competitorUrls: [],
+    scoutMissionRefs: [],
+    promotedListingId: '',
+    closedReason: '',
+    note: noteLines.join('\n'),
+    createdAt: now,
+    updatedAt: now,
+    archivedAt: null,
+  };
+  db.devCases.unshift(newDev);
+
+  return await applyScoutLinkToDevCase(mission, devId, {
+    completePhotoReminders: false,
+    modeLabel: '隨手拍轉入開發',
+    navigateToDev: true,
+  });
+}
+
+function unlinkScoutFromDevCase(devCaseId, missionId) {
+  const dv = getDevCase(devCaseId);
+  if (!dv || !Array.isArray(dv.scoutMissionRefs)) return;
+  dv.scoutMissionRefs = dv.scoutMissionRefs.filter((r) => (r.missionId || r.id) !== missionId);
+  dv.updatedAt = nowIso();
+  persist(`已移除隨手拍關聯 ${missionId}`);
+  render();
+}
+
+function openLinkScoutToDevModal(mission) {
+  if (!mission) return;
+  const matches = findScoutCrmMatches(mission);
+  const recIds = new Set(matches.matchedDevCases.map((d) => d.id));
+  const candidates = [...db.devCases].sort((a, b) => {
+    const ar = recIds.has(a.id) ? 0 : 1;
+    const br = recIds.has(b.id) ? 0 : 1;
+    if (ar !== br) return ar - br;
+    return String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+  });
+  let chosenId = matches.primaryTargetDevId || candidates[0]?.id || '';
+
+  const renderBody = () => {
+    const openRems = chosenId ? getOpenFieldPhotoRemindersForDev(chosenId) : [];
+    openModal(`
+      <div class="space-y-3.5">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h3 class="font-bold text-base">＋ 關聯至既有開發案</h3>
+            <div class="text-[11px] text-[var(--muted-foreground)] mt-0.5">${esc(mission.missionId)}｜${esc(mission.title)}</div>
+          </div>
+          <button type="button" data-close="1" class="px-2.5 py-1 rounded-lg border border-[var(--border)] text-xs">✕</button>
+        </div>
+
+        ${candidates.length === 0 ? `
+          <div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-center text-[var(--muted-foreground)]">
+            目前尚無任何開發案，請改用「✓ 轉入新開發案」。
+          </div>
+        ` : `
+          <input id="inp-scout-link-q" type="text" placeholder="搜尋案名、路段、屋主..." class="w-full" />
+          <div id="scout-link-list" class="max-h-60 overflow-y-auto space-y-1.5 pr-0.5">
+            ${candidates.map((dv) => {
+              const h = getHouse(dv.houseId);
+              const isRec = recIds.has(dv.id);
+              const hasOpenPhoto = getOpenFieldPhotoRemindersForDev(dv.id).length > 0;
+              return `
+                <button type="button" data-pick-dev="${dv.id}" class="w-full text-left p-2.5 rounded-xl border transition text-xs ${chosenId === dv.id ? 'border-[var(--primary)] bg-[var(--primary-light)]' : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'}">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold truncate">${esc(getHouseDisplayTitle(h))}</span>
+                    <div class="flex items-center gap-1 shrink-0">
+                      ${hasOpenPhoto ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold tint-primary">待拍</span>` : ''}
+                      ${isRec ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold tint-warning">比對命中</span>` : ''}
+                    </div>
+                  </div>
+                  <div class="text-[11px] text-[var(--muted-foreground)] truncate mt-0.5">${esc(`${h?.city || ''}${h?.district || ''}${h?.addressRaw || ''}`)} · ${esc(dv.status)}</div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          ${openRems.length > 0 ? `
+            <label class="flex items-center gap-2 p-2.5 rounded-xl tint-primary border border-primary-soft text-xs cursor-pointer">
+              <input id="chk-complete-photo-rems" type="checkbox" class="w-auto accent-[var(--primary)]" checked />
+              <span>同步標記完成 <b>${openRems.length}</b> 筆「📸 現場拍攝」待辦提醒</span>
+            </label>
+          ` : ''}
+
+          <div class="flex justify-end gap-2 pt-2 border-t border-[var(--card-border)]">
+            <button type="button" data-close="1" class="px-3 py-2 rounded-xl text-xs border border-[var(--border)]">取消</button>
+            <button type="button" id="btn-confirm-scout-link" class="px-4 py-2 rounded-xl text-xs font-bold btn-primary">確認關聯並回標</button>
+          </div>
+        `}
+      </div>
+    `);
+
+    const qEl = document.getElementById('inp-scout-link-q');
+    if (qEl) {
+      qEl.oninput = () => {
+        const kw = qEl.value.trim();
+        document.querySelectorAll('[data-pick-dev]').forEach((b) => {
+          const dv = getDevCase(b.dataset.pickDev);
+          const h = getHouse(dv?.houseId);
+          const hit = !kw || matchMultiKeywords([getHouseDisplayTitle(h), h?.city, h?.district, h?.addressRaw, dv?.ownerName], kw);
+          b.classList.toggle('hidden', !hit);
+        });
+      };
+    }
+    document.querySelectorAll('[data-pick-dev]').forEach((b) => {
+      b.onclick = () => {
+        chosenId = b.dataset.pickDev;
+        renderBody();
+      };
+    });
+    const confirmBtn = document.getElementById('btn-confirm-scout-link');
+    if (confirmBtn) {
+      confirmBtn.onclick = async () => {
+        if (!chosenId) return;
+        const completePhotoReminders = Boolean(document.getElementById('chk-complete-photo-rems')?.checked);
+        closeModal();
+        await applyScoutLinkToDevCase(mission, chosenId, { completePhotoReminders, modeLabel: '關聯隨手拍', navigateToDev: false });
+      };
+    }
+  };
+  renderBody();
+}
+
+function openPickScoutForDevModal(devCaseId) {
+  const dv = getDevCase(devCaseId);
+  if (!dv) return;
+  const h = getHouse(dv.houseId);
+  const linkedSet = new Set((dv.scoutMissionRefs || []).map((r) => r.missionId || r.id));
+  const list = (scoutState.missions || []).filter((m) => !linkedSet.has(m.missionId || m.id));
+  const openRems = getOpenFieldPhotoRemindersForDev(devCaseId);
+
+  openModal(`
+    <div class="space-y-3.5">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 class="font-bold text-base">＋ 關聯掃街任務</h3>
+          <div class="text-[11px] text-[var(--muted-foreground)] mt-0.5">${esc(getHouseDisplayTitle(h))}</div>
+        </div>
+        <button type="button" data-close="1" class="px-2.5 py-1 rounded-lg border border-[var(--border)] text-xs">✕</button>
+      </div>
+
+      ${!isScoutConfigured() ? `
+        <div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-center space-y-2">
+          <div class="text-[var(--muted-foreground)]">尚未設定外勤隨手拍連線。</div>
+          <button type="button" id="btn-pick-scout-cfg" class="px-3 py-1.5 rounded-lg font-bold btn-primary">⚙ 立即設定連線</button>
+        </div>
+      ` : list.length === 0 ? `
+        <div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs text-center space-y-2">
+          <div class="text-[var(--muted-foreground)]">${scoutState.missions.length === 0 ? '尚未拉取隨手拍任務清單。' : '目前沒有其他尚未關聯的隨手拍任務。'}</div>
+          <button type="button" id="btn-pick-scout-sync" class="px-3 py-1.5 rounded-lg font-bold tint-primary border border-primary-soft">↻ 立即同步隨手拍</button>
+        </div>
+      ` : `
+        <input id="inp-pick-scout-q" type="text" placeholder="搜尋任務編號、路名、品牌、電話..." class="w-full" />
+        ${openRems.length > 0 ? `
+          <label class="flex items-center gap-2 p-2.5 rounded-xl tint-primary border border-primary-soft text-xs cursor-pointer">
+            <input id="chk-pick-complete-photo" type="checkbox" class="w-auto accent-[var(--primary)]" checked />
+            <span>關聯後同步標記完成 <b>${openRems.length}</b> 筆「📸 現場拍攝」待辦</span>
+          </label>
+        ` : ''}
+        <div class="max-h-64 overflow-y-auto space-y-1.5 pr-0.5">
+          ${list.map((m) => `
+            <button type="button" data-attach-scout="${esc(m.id)}" class="w-full text-left p-2.5 rounded-xl border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-xs">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold truncate">${esc(m.title)}</span>
+                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold tint-muted shrink-0">${esc(m.type)}</span>
+              </div>
+              <div class="text-[11px] text-[var(--muted-foreground)] truncate mt-0.5">${esc(m.missionId)} · ${esc(m.date || '未記日期')}${m.primaryLocation ? ` · ${esc(m.primaryLocation)}` : ''}</div>
+            </button>
+          `).join('')}
+        </div>
+      `}
+    </div>
+  `);
+
+  const cfgBtn = document.getElementById('btn-pick-scout-cfg');
+  if (cfgBtn) cfgBtn.onclick = () => openScoutSettingsModal(() => openPickScoutForDevModal(devCaseId));
+  const syncBtn = document.getElementById('btn-pick-scout-sync');
+  if (syncBtn) syncBtn.onclick = async () => { await fetchScoutMissions(); openPickScoutForDevModal(devCaseId); };
+  const qEl = document.getElementById('inp-pick-scout-q');
+  if (qEl) {
+    qEl.oninput = () => {
+      const kw = qEl.value.trim();
+      document.querySelectorAll('[data-attach-scout]').forEach((b) => {
+        const m = scoutState.missions.find((x) => x.id === b.dataset.attachScout);
+        const hit = !kw || (m && matchMultiKeywords([m.missionId, m.title, m.primaryLocation, m.brand, m.phone, m.rawText], kw));
+        b.classList.toggle('hidden', !hit);
+      });
+    };
+  }
+  document.querySelectorAll('[data-attach-scout]').forEach((b) => {
+    b.onclick = async () => {
+      const m = scoutState.missions.find((x) => x.id === b.dataset.attachScout);
+      if (!m) return;
+      const completePhotoReminders = Boolean(document.getElementById('chk-pick-complete-photo')?.checked);
+      closeModal();
+      await applyScoutLinkToDevCase(m, devCaseId, { completePhotoReminders, modeLabel: '關聯隨手拍', navigateToDev: false });
+    };
+  });
+}
+
+function openScheduleFieldPhotoModal(devCaseId) {
+  const dv = getDevCase(devCaseId);
+  if (!dv) return;
+  const h = getHouse(dv.houseId);
+  const title = getHouseDisplayTitle(h);
+  const defaultDate = addDays(todayStr(), 1);
+  const presets = ['外觀', '門牌', '信箱與佈告欄', '巷寬與環境'];
+
+  openModal(`
+    <form id="form-field-photo" class="space-y-3.5 text-xs">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 class="font-bold text-base">📸 排定現場拍攝</h3>
+          <div class="text-[11px] text-[var(--muted-foreground)] mt-0.5">${esc(title)}${h?.addressRaw ? ` · ${esc(h.addressRaw)}` : ''}</div>
+        </div>
+        <button type="button" data-close="1" class="px-2.5 py-1 rounded-lg border border-[var(--border)] text-xs">✕</button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <label class="space-y-1">
+          <span class="font-semibold">拍攝日期</span>
+          <input id="fp-date" type="date" value="${defaultDate}" required />
+        </label>
+        <label class="space-y-1">
+          <span class="font-semibold">時間（選填）</span>
+          <input id="fp-time" type="time" value="" />
+        </label>
+      </div>
+
+      <div class="space-y-1.5">
+        <span class="font-semibold block">拍攝重點</span>
+        <div class="flex flex-wrap gap-1.5">
+          ${presets.map((p) => `
+            <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] cursor-pointer select-none">
+              <input type="checkbox" name="fp-focus" value="${p}" class="w-auto accent-[var(--primary)]" ${['外觀', '門牌'].includes(p) ? 'checked' : ''} />
+              <span>${p}</span>
+            </label>
+          `).join('')}
+        </div>
+        <input id="fp-note" type="text" placeholder="補充說明（例：確認一樓店面現況、轉角紅布條電話）" />
+      </div>
+
+      <div class="flex items-center gap-3">
+        <span class="font-semibold">優先級</span>
+        <label class="inline-flex items-center gap-1 cursor-pointer">
+          <input type="radio" name="fp-priority" value="P2" class="w-auto accent-[var(--primary)]" checked />
+          <span>P2 一般</span>
+        </label>
+        <label class="inline-flex items-center gap-1 cursor-pointer">
+          <input type="radio" name="fp-priority" value="P1" class="w-auto accent-[var(--primary)]" />
+          <span>P1 優先</span>
+        </label>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2 border-t border-[var(--card-border)]">
+        <button type="button" data-close="1" class="px-3 py-2 rounded-xl border border-[var(--border)]">取消</button>
+        <button type="submit" class="px-4 py-2 rounded-xl font-bold btn-primary">建立拍攝提醒</button>
+      </div>
+    </form>
+  `);
+
+  document.getElementById('form-field-photo').onsubmit = (e) => {
+    e.preventDefault();
+    const dueDate = document.getElementById('fp-date').value || defaultDate;
+    const dueTime = normalizeDueTime(document.getElementById('fp-time').value);
+    const checked = [...document.querySelectorAll('input[name="fp-focus"]:checked')].map((el) => el.value);
+    const extra = document.getElementById('fp-note').value.trim();
+    const priority = document.querySelector('input[name="fp-priority"]:checked')?.value === 'P1' ? 'P1' : 'P2';
+    const focusParts = [...checked];
+    if (extra) focusParts.push(extra);
+    const remTitle = `📸 現場拍攝：${title}${focusParts.length ? `（${focusParts.join('、')}）` : ''}`;
+    const newRem = {
+      id: genId('R'),
+      sourceType: 'devCase',
+      sourceId: dv.id,
+      kind: 'field_photo',
+      priority,
+      dedupKey: `devCase:${dv.id}:field_photo:${dueDate}`,
+      title: remTitle,
+      dueDate,
+      dueTime,
+      gcalEventId: '',
+      contactIds: [],
+      isContractObligation: false,
+      status: 'open',
+      snoozeCount: 0,
+      originLogId: '',
+      completedAt: null,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    };
+    db.reminders.unshift(newRem);
+    syncReminderToCalendar('upsert', newRem);
+    closeModal();
+    persist(`已排定 ${dueDate} 現場拍攝提醒`);
+    render();
+  };
+}
+
+function renderScoutPanel() {
+  const { all, pendingCount, filtered } = getFilteredScoutMissions();
+  if (!filtered.some((m) => m.id === ui.selectedScoutId)) {
+    ui.selectedScoutId = filtered[0]?.id || null;
+  }
+  const sel = filtered.find((m) => m.id === ui.selectedScoutId) || null;
+  const selMatches = sel ? findScoutCrmMatches(sel) : null;
+  const scoutStCls = {
+    '可開發': 'tint-success',
+    '待查證': 'tint-warning',
+    '待補拍': 'tint-error',
+    '已轉CRM': 'tint-primary',
+    '略過': 'tint-muted',
+  };
+  const mapUrl = sel && (sel.primaryLocation || (sel.gps?.lat && sel.gps?.lng))
+    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(sel.primaryLocation || `${sel.gps.lat},${sel.gps.lng}`)}`
+    : '';
+
+  return `
+    <div class="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-start">
+      <!-- Left: Sticky Filters + List -->
+      <div class="md:col-span-5 lg:col-span-4 md:sticky md:top-[68px] md:max-h-[calc(100vh-5.25rem)] flex flex-col gap-2 min-w-0 ${ui.mobileDetailOpen ? 'hidden md:flex' : 'flex'}">
+        <div class="list-sticky-head shrink-0 -mx-3 px-3 sm:-mx-5 sm:px-5 md:mx-0 md:px-0 -mt-1.5 md:mt-0 pt-1.5 md:pt-0 pb-2 space-y-2 border-b border-[var(--card-border)] overflow-x-hidden">
+          ${renderDevSubBar('scout')}
+          <input id="search-scout" type="text" placeholder="多關鍵字  空白分隔..." value="${esc(ui.scoutSearch || '')}" class="w-full" />
+          <div id="scout-st-filter-bar" class="flex gap-1 overflow-x-auto no-scrollbar pb-0.5">
+            ${SCOUT_STATUS_FILTERS.map((s) => {
+              const active = (ui.scoutStatusFilter || '待轉入') === s;
+              const label = s === '待轉入' ? `待轉入 (${pendingCount})` : s;
+              return `<button type="button" data-act="scout-st" data-val="${s}" data-active="${active}" class="px-2.5 py-1 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap ${active ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${label}</button>`;
+            }).join('')}
+          </div>
+          <div id="scout-type-filter-bar" class="flex gap-1 overflow-x-auto no-scrollbar pb-0.5">
+            ${SCOUT_TYPE_FILTERS.map((t) => {
+              const active = (ui.scoutTypeFilter || '全部') === t;
+              return `<button type="button" data-act="scout-type" data-val="${t}" data-active="${active}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0 whitespace-nowrap ${active ? 'tint-accent border border-[var(--accent)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">${t}</button>`;
+            }).join('')}
+          </div>
+        </div>
+
+        <div data-scroll-box="list" class="space-y-1.5 md:flex-1 md:min-h-0 md:overflow-y-auto md:pr-0.5">
+          ${!isScoutConfigured() ? `
+            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 text-center text-xs space-y-2.5">
+              <div class="font-bold text-sm">尚未連接外勤隨手拍</div>
+              <div class="text-[var(--muted-foreground)] leading-relaxed">填入獨立的 <code>cclin-field-scout</code> GAS 網址與存取密鑰，即可在這裡單向拉取路上拍攝的任務包並一鍵轉入開發。</div>
+              <button type="button" data-act="open-scout-settings" class="px-4 py-2 rounded-xl font-bold btn-primary">⚙ 設定隨手拍連線</button>
+            </div>
+          ` : scoutState.status === 'loading' && all.length === 0 ? `
+            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 text-center text-xs text-[var(--muted-foreground)]">正在同步隨手拍任務...</div>
+          ` : scoutState.status === 'error' && all.length === 0 ? `
+            <div class="bg-[var(--card)] border border-error-soft rounded-xl p-5 text-center text-xs space-y-2">
+              <div class="font-bold text-[var(--error)]">同步失敗：${esc(scoutState.message)}</div>
+              <button type="button" data-act="scout-sync" class="px-3 py-1.5 rounded-lg font-bold tint-primary border border-primary-soft">↻ 重試同步</button>
+            </div>
+          ` : all.length === 0 ? `
+            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 text-center text-xs space-y-2">
+              <div class="text-[var(--muted-foreground)]">${scoutState.status === 'ready' ? '隨手拍目前尚無任務紀錄。' : '已設定連線，點下方同步拉取最新任務。'}</div>
+              <button type="button" data-act="scout-sync" class="px-3.5 py-1.5 rounded-lg font-bold btn-primary">↻ 同步隨手拍</button>
+            </div>
+          ` : filtered.length === 0 ? `
+            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 text-center text-xs space-y-2">
+              <div class="text-[var(--muted-foreground)]">目前篩選無符合任務</div>
+              <button type="button" data-act="clear-scout-filters" class="px-3 py-1 rounded-lg font-semibold border border-[var(--border)] hover:border-[var(--primary)]">清除篩選</button>
+            </div>
+          ` : filtered.map((m) => {
+            const mt = findScoutCrmMatches(m);
+            const active = m.id === ui.selectedScoutId;
+            return `
+              <button type="button" data-sel-scout="${esc(m.id)}" class="w-full text-left p-2.5 rounded-xl border transition ${active ? 'border-[var(--primary)] bg-[var(--primary-light)]' : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'}">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="text-sm font-bold truncate">${esc(m.title)}</div>
+                  <span class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${scoutStCls[m.status] || 'tint-muted'}">${esc(m.status)}</span>
+                </div>
+                <div class="text-[11px] text-[var(--muted-foreground)] truncate mt-0.5">${esc(m.missionId)} · ${esc(m.type)}${m.date ? ` · ${esc(m.date)}` : ''}</div>
+                <div class="flex flex-wrap items-center gap-1 mt-1">
+                  ${m.brand ? `<span class="text-[11px] text-[var(--foreground)] font-medium truncate max-w-[140px]">${esc(m.brand)}</span>` : ''}
+                  ${m.phone ? `<span class="text-[11px] text-[var(--muted-foreground)] tabular-nums">${esc(m.phone)}</span>` : ''}
+                  ${mt.badges.map((b) => `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold ${b.cls}">${esc(b.text)}</span>`).join('')}
+                </div>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </div>
+
+      <!-- Right: Detail -->
+      <div data-scroll-box="detail" class="md:col-span-7 lg:col-span-8 md:sticky md:top-[68px] md:max-h-[calc(100vh-5.25rem)] md:overflow-y-auto md:pr-1 ${ui.mobileDetailOpen ? 'block' : 'hidden md:block'}">
+        ${!sel ? `
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center text-sm text-[var(--muted-foreground)]">
+            ${isScoutConfigured() ? '請點選左側任務檢視 AI 現場辨識與照片連結' : '請先完成外勤隨手拍連線設定'}
+          </div>
+        ` : `
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <button data-act="mobile-back" class="md:hidden text-xs font-semibold text-[var(--primary)]">← 返回</button>
+              <div class="flex flex-wrap items-center gap-1.5 ml-auto">
+                <button type="button" data-act="scout-promote-new" data-id="${esc(sel.id)}" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">✓ 轉入新開發案</button>
+                <button type="button" data-act="scout-link-existing" data-id="${esc(sel.id)}" class="px-2.5 py-1.5 rounded-lg text-xs font-bold ${selMatches?.primaryTargetDevId ? 'btn-accent ring-2 ring-[var(--warning)]' : 'border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]'}">＋ 關聯至既有開發案</button>
+                ${sel.phone ? `<a href="tel:${esc(normalizePhone(sel.phone) || sel.phone)}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">📞 撥號</a>` : ''}
+                ${mapUrl ? `<a href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">🗺 地圖</a>` : ''}
+                <button type="button" data-act="scout-jump-market" data-id="${esc(sel.id)}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold tint-primary border border-primary-soft">📊 查這區行情</button>
+                ${sel.folderUrl ? `<a href="${esc(sel.folderUrl)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">📂 開雲端資料夾</a>` : ''}
+              </div>
+            </div>
+
+            ${selMatches && (selMatches.badges.length > 0) ? `
+              <div class="p-3 rounded-xl tint-warning border border-warning-soft text-xs space-y-1.5">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  ${selMatches.badges.map((b) => `<span class="px-2 py-0.5 rounded-full font-bold ${b.cls}">${esc(b.text)}</span>`).join('')}
+                </div>
+                ${selMatches.pendingPhotoDevCases.map((dv) => {
+                  const h = getHouse(dv.houseId);
+                  return `<div>• 待拍開發單：<button type="button" data-act="jump-entity" data-type="devCase" data-id="${dv.id}" class="font-bold text-[var(--primary)] hover:underline">${esc(getHouseDisplayTitle(h))}</button></div>`;
+                }).join('')}
+                ${selMatches.linkedDevCases.map((dv) => {
+                  const h = getHouse(dv.houseId);
+                  return `<div>• 已關聯開發案：<button type="button" data-act="jump-entity" data-type="devCase" data-id="${dv.id}" class="font-bold text-[var(--primary)] hover:underline">${esc(getHouseDisplayTitle(h))}</button></div>`;
+                }).join('')}
+                ${selMatches.activeListings.slice(0, 2).map((l) => {
+                  const h = getHouse(l.houseId);
+                  return `<div>• 在售中案件：<button type="button" data-act="jump-entity" data-type="listing" data-id="${l.id}" class="font-bold text-[var(--primary)] hover:underline">${esc(getHouseDisplayTitle(h))}（${esc(l.source)}・${l.priceAsk}萬）</button></div>`;
+                }).join('')}
+                ${selMatches.matchedContacts.slice(0, 2).map((c) => `<div>• 符合聯絡人：<button type="button" data-act="jump-entity" data-type="contact" data-id="${c.id}" class="font-bold text-[var(--primary)] hover:underline">${esc(c.name)}</button></div>`).join('')}
+              </div>
+            ` : ''}
+
+            ${(sel.locationSource === 'gps' || sel.locationVerified === false) ? `
+              <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+                ⚠ 目前僅有 GPS 反查地址，建議先補確認正式門牌
+              </div>
+            ` : ''}
+
+            <div class="space-y-1.5">
+              <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                <span class="px-2 py-0.5 rounded-full font-bold tint-primary">${esc(sel.missionId)}</span>
+                <span class="px-2 py-0.5 rounded-full font-semibold ${scoutStCls[sel.status] || 'tint-muted'}">${esc(sel.status)}</span>
+                <span class="px-2 py-0.5 rounded-full font-semibold tint-accent">${esc(sel.type)}</span>
+                ${sel.capturedAt || sel.date ? `<span class="text-[var(--muted-foreground)]">${esc(sel.capturedAt || sel.date)}</span>` : ''}
+              </div>
+              <div class="text-lg font-bold">${esc(sel.title)}</div>
+              <div class="text-xs text-[var(--muted-foreground)] flex flex-wrap gap-x-3 gap-y-1">
+                ${sel.primaryLocation ? `<span>📍 ${esc(sel.primaryLocation)}</span>` : ''}
+                ${sel.brand ? `<span>🏢 ${esc(sel.brand)}</span>` : ''}
+                ${sel.contactName ? `<span>👤 ${esc(sel.contactName)}</span>` : ''}
+                ${sel.phone ? `<span>📞 <b class="text-[var(--foreground)]">${esc(sel.phone)}</b></span>` : ''}
+                ${sel.priceHint ? `<span>💰 ${esc(sel.priceHint)}</span>` : ''}
+                ${sel.sizeHint ? `<span>📐 ${esc(sel.sizeHint)}</span>` : ''}
+              </div>
+            </div>
+
+            ${sel.photos && sel.photos.length > 0 ? `
+              <div class="space-y-1.5">
+                <div class="text-xs font-bold">📷 現場照片（${sel.photos.length}）</div>
+                <div class="flex gap-2 overflow-x-auto pb-1">
+                  ${sel.photos.map((p) => `
+                    <a href="${esc(p.fileUrl || sel.folderUrl || '#')}" ${p.fileUrl || sel.folderUrl ? 'target="_blank" rel="noopener noreferrer"' : ''} class="shrink-0 w-24 rounded-xl border border-[var(--border)] bg-[var(--background)] overflow-hidden hover:border-[var(--primary)] block">
+                      ${p.thumb
+                        ? `<img src="${esc(p.thumb)}" alt="${esc(p.role)}" class="w-24 h-20 object-cover block" loading="lazy" />`
+                        : `<div class="w-24 h-20 flex items-center justify-center text-[11px] text-[var(--muted-foreground)]">開啟原圖 ↗</div>`}
+                      <div class="px-1.5 py-1 text-[10px] font-semibold truncate text-center">${esc(p.role)}</div>
+                    </a>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            <!-- AI 三層情報檢視 -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
+                <div class="font-bold text-[var(--primary)]">現場事實</div>
+                ${sel.fieldAnalysis.facts.length
+                  ? `<ul class="list-disc pl-4 space-y-0.5 text-[var(--foreground)]">${sel.fieldAnalysis.facts.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`
+                  : `<div class="text-[var(--muted-foreground)]">無</div>`}
+              </div>
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
+                <div class="font-bold text-[var(--foreground)]">推論</div>
+                ${sel.fieldAnalysis.leads.length
+                  ? `<ul class="list-disc pl-4 space-y-0.5 text-[var(--foreground)]">${sel.fieldAnalysis.leads.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`
+                  : `<div class="text-[var(--muted-foreground)]">無</div>`}
+              </div>
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-warning-soft space-y-1.5">
+                <div class="font-bold text-[var(--warning)]">待查證清單</div>
+                ${sel.fieldAnalysis.toVerify.length
+                  ? `<ul class="list-disc pl-4 space-y-0.5 text-[var(--foreground)]">${sel.fieldAnalysis.toVerify.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`
+                  : `<div class="text-[var(--muted-foreground)]">無</div>`}
+              </div>
+            </div>
+            ${sel.fieldAnalysis.usedLegacy ? `<div class="text-[10px] text-[var(--muted-foreground)]">（向下相容舊版欄位顯示）</div>` : ''}
+
+            ${sel.rawText || sel.summary ? `
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs space-y-1.5">
+                ${sel.summary ? `<div><span class="font-bold">摘要：</span>${esc(sel.summary)}</div>` : ''}
+                ${sel.rawText ? `<div class="whitespace-pre-wrap text-[var(--muted-foreground)]"><span class="font-bold text-[var(--foreground)]">看板原文：</span>${esc(sel.rawText)}</div>` : ''}
+              </div>
+            ` : ''}
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+}
+
 function renderDev() {
-  const sub = ['devCase', 'comm', 'market'].includes(ui.devSub) ? ui.devSub : 'devCase';
+  const sub = ['scout', 'devCase', 'comm', 'market'].includes(ui.devSub) ? ui.devSub : 'devCase';
   if (ui.devSub !== sub) ui.devSub = sub;
+  if (sub === 'scout') return renderScoutPanel();
   if (sub === 'devCase') return renderDevCasePanel();
   if (sub === 'comm') return renderCommPanel();
   return renderMarketPanel();
@@ -4668,6 +5551,7 @@ function renderDevCasePanel() {
               <button data-act="mobile-back" class="md:hidden text-xs font-semibold text-[var(--primary)]">← 返回</button>
               <div class="flex flex-wrap gap-1.5 ml-auto">
                 ${sel.status !== '已簽回' ? `<button data-act="open-promote-dev" data-id="${sel.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-bold btn-accent">✓ 簽回轉入銷售</button>` : `<button data-act="jump-entity" data-type="listing" data-id="${sel.promotedListingId}" class="px-2.5 py-1.5 rounded-lg text-xs font-bold tint-success">已簽回・查看銷售 →</button>`}
+                <button data-act="open-field-photo" data-id="${sel.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">📸 排定現場拍攝</button>
                 <button data-act="open-letter-modal" data-id="${sel.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold tint-primary">＋ 寄開發信</button>
                 <button data-act="quick-log" data-type="devCase" data-id="${sel.id}" class="px-3 py-1.5 rounded-lg text-xs font-bold btn-primary">＋ 互動</button>
                 <button data-act="open-del-entity" data-type="devCase" data-id="${sel.id}" class="px-2.5 py-1.5 text-xs font-semibold btn-danger-outline">刪除</button>
@@ -4919,6 +5803,35 @@ function renderDevCasePanel() {
                     </div>
                   `}
                 </div>
+
+                <!-- 隨手拍任務（1:N 歷史關聯） -->
+                ${(() => {
+                  const sRefs = Array.isArray(sel.scoutMissionRefs) ? sel.scoutMissionRefs : [];
+                  return `
+                    <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="font-bold">📸 隨手拍任務（${sRefs.length}）</span>
+                        <button type="button" data-act="open-pick-scout" data-id="${sel.id}" class="text-[var(--primary)] font-semibold hover:underline shrink-0">＋ 關聯掃街任務</button>
+                      </div>
+                      ${sRefs.length === 0 ? `<div class="text-[var(--muted-foreground)]">尚未關聯外勤隨手拍任務包；可從「掃街」轉入或點右上角手動關聯。</div>` : `
+                        <div class="space-y-1.5">
+                          ${sRefs.map((sr) => `
+                            <div class="p-2 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
+                              <div class="min-w-0">
+                                <div class="font-bold truncate">${esc(sr.title || sr.missionId)}</div>
+                                <div class="text-[11px] text-[var(--muted-foreground)] truncate">${esc(sr.missionId)}${sr.date ? ` · ${esc(sr.date)}` : ''}${sr.type ? ` · ${esc(sr.type)}` : ''}${sr.primaryLocation ? ` · ${esc(sr.primaryLocation)}` : ''}</div>
+                              </div>
+                              <div class="flex items-center gap-1.5 shrink-0">
+                                ${sr.folderUrl ? `<a href="${esc(sr.folderUrl)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded-lg font-semibold tint-primary hover:underline">開雲端 ↗</a>` : ''}
+                                <button type="button" data-act="unlink-scout-dev" data-dev="${sel.id}" data-mid="${esc(sr.missionId || sr.id)}" class="px-2 py-1 rounded-lg text-[var(--muted-foreground)] hover:text-[var(--error)] border border-[var(--border)]" title="移除關聯">移除關聯</button>
+                              </div>
+                            </div>
+                          `).join('')}
+                        </div>
+                      `}
+                    </div>
+                  `;
+                })()}
               </section>
             ` : ''}
 
@@ -8110,7 +9023,7 @@ function updateNav() {
   });
 }
 
-const HORIZONTAL_SCROLL_BAR_IDS = ['match-role-filter-bar', 'demand-filter-bar', 'rel-filter-bar', 'listing-src-filter-bar', 'listing-st-filter-bar', 'dev-src-filter-bar', 'dev-st-filter-bar'];
+const HORIZONTAL_SCROLL_BAR_IDS = ['match-role-filter-bar', 'demand-filter-bar', 'rel-filter-bar', 'listing-src-filter-bar', 'listing-st-filter-bar', 'dev-src-filter-bar', 'dev-st-filter-bar', 'scout-st-filter-bar', 'scout-type-filter-bar'];
 
 let __lastRenderedTabKey = '';
 let __lastRenderedEntityKey = '';
@@ -8138,7 +9051,7 @@ function resetViewScrollToTop() {
 
 function render() {
   const tabKey = `${ui.tab}:${ui.tab === 'sales' ? ui.salesSub : ui.tab === 'dev' ? ui.devSub : ''}:${ui.mobileDetailOpen ? '1' : '0'}`;
-  const entityKey = `${ui.selectedListingId || ''}:${ui.selectedDevId || ''}:${ui.selectedCommId || ''}:${ui.selectedContactId || ''}:${ui.selectedDemandId || ''}`;
+  const entityKey = `${ui.selectedListingId || ''}:${ui.selectedDevId || ''}:${ui.selectedCommId || ''}:${ui.selectedContactId || ''}:${ui.selectedDemandId || ''}:${ui.selectedScoutId || ''}`;
   const sameView = tabKey === __lastRenderedTabKey;
   const sameEntity = entityKey === __lastRenderedEntityKey;
   const savedWinY = (sameView && sameEntity) && typeof window !== 'undefined' ? (window.scrollY || 0) : 0;
@@ -8175,7 +9088,10 @@ function render() {
   });
   const listBox = document.querySelector('[data-scroll-box="list"]');
   const detailBox = document.querySelector('[data-scroll-box="detail"]');
-  if (sameView) {
+  if (__pendingMarketPropAnchor && ui.tab === 'dev' && ui.devSub === 'market') {
+    scrollMarketToSelectedPropCard();
+    if (marketSandbox.status === 'ready') __pendingMarketPropAnchor = false;
+  } else if (sameView) {
     if (listBox && savedListTop > 0) listBox.scrollTop = savedListTop;
     if (sameEntity) {
       if (detailBox && savedDetailTop > 0) detailBox.scrollTop = savedDetailTop;
@@ -8315,6 +9231,7 @@ function bindEvents() {
   // Searches (with IME compositionstart/compositionend protection for Zhuyin/Cangjie)
   [
     ['search-sales', 'searchSales'],
+    ['search-scout', 'scoutSearch'],
     ['search-dev-case', 'searchDev'],
     ['search-dev-house', 'searchDevHouse'],
     ['search-comm', 'searchComm'],
@@ -8563,6 +9480,15 @@ function bindEvents() {
     };
   }
 
+  // Scout mission selection
+  document.querySelectorAll('[data-sel-scout]').forEach((btn) => {
+    btn.onclick = () => {
+      ui.selectedScoutId = btn.dataset.selScout;
+      ui.mobileDetailOpen = true;
+      render();
+    };
+  });
+
   // Actions
   document.querySelectorAll('[data-act]').forEach((btn) => {
     btn.onclick = () => {
@@ -8571,7 +9497,33 @@ function bindEvents() {
       else if (a === 'toggle-bucket') { ui.todayExpanded[btn.dataset.key] = !ui.todayExpanded[btn.dataset.key]; render(); }
       else if (a === 'go-sales-match') { ui.tab = 'sales'; ui.salesSub = 'match'; ui.mobileDetailOpen = false; render(); }
       else if (a === 'sales-sub') { ui.salesSub = btn.dataset.sub; ui.mobileDetailOpen = false; render(); }
-      else if (a === 'dev-sub') { ui.devSub = btn.dataset.sub; ui.mobileDetailOpen = false; render(); if (ui.devSub === 'market' && marketSandbox.status === 'idle') loadMarketSummary(false); }
+      else if (a === 'dev-sub') {
+        ui.devSub = btn.dataset.sub;
+        ui.mobileDetailOpen = false;
+        render();
+        if (ui.devSub === 'market' && marketSandbox.status === 'idle') loadMarketSummary(false);
+        if (ui.devSub === 'scout' && isScoutConfigured() && scoutState.status === 'idle') fetchScoutMissions({ silent: true });
+      }
+      else if (a === 'scout-sync') { fetchScoutMissions({ silent: false }); }
+      else if (a === 'open-scout-settings') { openScoutSettingsModal(); }
+      else if (a === 'scout-st') { ui.scoutStatusFilter = btn.dataset.val; render(); }
+      else if (a === 'scout-type') { ui.scoutTypeFilter = btn.dataset.val; render(); }
+      else if (a === 'clear-scout-filters') { ui.scoutSearch = ''; ui.scoutStatusFilter = '全部'; ui.scoutTypeFilter = '全部'; render(); }
+      else if (a === 'scout-promote-new') {
+        const m = scoutState.missions.find((x) => x.id === btn.dataset.id);
+        if (m) promoteScoutToNewDevCase(m);
+      }
+      else if (a === 'scout-link-existing') {
+        const m = scoutState.missions.find((x) => x.id === btn.dataset.id);
+        if (m) openLinkScoutToDevModal(m);
+      }
+      else if (a === 'scout-jump-market') {
+        const m = scoutState.missions.find((x) => x.id === btn.dataset.id);
+        if (m) jumpScoutToMarket(m);
+      }
+      else if (a === 'open-field-photo') { openScheduleFieldPhotoModal(btn.dataset.id); }
+      else if (a === 'open-pick-scout') { openPickScoutForDevModal(btn.dataset.id); }
+      else if (a === 'unlink-scout-dev') { unlinkScoutFromDevCase(btn.dataset.dev, btn.dataset.mid); }
       else if (a === 'market-reload') { captureMarketListScroll(); loadMarketSummary(true); }
       else if (a === 'open-market-share') { openMarketShareModal(); }
       else if (a === 'toggle-market-valuation') { captureMarketListScroll(); marketSandbox.valuationExpanded = !marketSandbox.valuationExpanded; render(); }

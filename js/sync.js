@@ -1,4 +1,4 @@
-// C.C.LIN.房仲作業系統 v1.1.8 — 核心資料/工具、雲端同步防覆蓋、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步、跨表健檢與簡報分享設定
+// C.C.LIN.房仲作業系統 v1.1.9 — 核心資料/工具、雲端同步防覆蓋、每週快照、CRM 副行事曆同步（含鏡像清理）、總表自動同步、跨表健檢、外勤隨手拍串接與簡報分享設定
 
 const STORAGE_KEY = 'zhongshan_crm_v1_frozen';
 const CLOUD_CFG_KEY = 'cclin_crm_cloud_cfg_v1';
@@ -980,6 +980,22 @@ function normalizeListingBottomMeta(d) {
       dv.competitorUrls = dv.competitorUrls.map((u) => String(u || '').trim()).filter(Boolean);
     }
     dv.competitorUrl = dv.competitorUrls[0] || '';
+    if (!Array.isArray(dv.scoutMissionRefs)) {
+      dv.scoutMissionRefs = [];
+    } else {
+      dv.scoutMissionRefs = dv.scoutMissionRefs
+        .filter((r) => r && (r.missionId || r.id))
+        .map((r) => ({
+          missionId: String(r.missionId || r.id || '').trim(),
+          id: String(r.id || r.missionId || '').trim(),
+          date: String(r.date || '').trim(),
+          title: String(r.title || '').trim(),
+          type: String(r.type || '').trim(),
+          primaryLocation: String(r.primaryLocation || '').trim(),
+          folderUrl: String(r.folderUrl || '').trim(),
+          linkedAt: String(r.linkedAt || '').trim(),
+        }));
+    }
   });
   (d.houses || []).forEach((h) => {
     if (!h.city) h.city = '台北市';
@@ -1098,7 +1114,7 @@ let ui = {
   todayFormDateOpen: false,
   todayExpanded: { P1: false, P2: false, P3: false, OV: false },
   salesSub: 'match',       // match | listing | demand
-  devSub: 'devCase',       // devCase | comm
+  devSub: 'devCase',       // scout | devCase | comm | market
   relFilter: '全部',
   matchRoleFilter: '全部',
   matchSourceFilter: '全部',
@@ -1115,6 +1131,10 @@ let ui = {
   devStFilter: '全部',
   devSort: 'desc',         // desc (↓ 最新) | asc (↑ 最舊)
   commSort: 'desc',        // desc (↓ 最新) | asc (↑ 最舊)
+  scoutStatusFilter: '待轉入', // 待轉入 | 可開發 | 待查證 | 待補拍 | 已轉CRM | 全部
+  scoutTypeFilter: '全部',     // 全部 | 屋主自售 | 同業看板 | 招租 | 整合公告 | 現場觀察
+  scoutSearch: '',
+  scoutSort: 'desc',
   devFilterOpen: false,
   devTypeFilter: '全部',
   devParkFilter: '全部',
@@ -1136,6 +1156,7 @@ let ui = {
   selectedHouseId: db.houses[0]?.id || null,
   selectedCommId: db.communities[0]?.id || null,
   selectedContactId: db.contacts[0]?.id || null,
+  selectedScoutId: null,
   mobileDetailOpen: false,
   showBottomPrice: false,
 };
@@ -1161,6 +1182,11 @@ function getDefaultCloudCfg() {
     masterSource: '公司',
     lastMasterSyncAt: '',
     lastCalendarSyncAt: '',
+    // 外勤隨手拍（cclin-field-scout）獨立連線設定（僅存本機，不與 CRM GAS 混用）
+    scoutUrl: '',
+    scoutToken: '',
+    scoutAppUrl: '',
+    lastScoutSyncAt: '',
   };
 }
 
@@ -1175,6 +1201,8 @@ function loadCloudCfg() {
 let cloudCfg = loadCloudCfg();
 let cloudSyncTimer = null;
 let cloudState = { status: 'idle', message: '', inFlight: false, conflictData: null };
+// 隨手拍任務暫存於記憶體（絕不寫入 db / C.C.LIN_CRM_LIVE.json，絕不保存照片 Base64）
+let scoutState = { status: 'idle', message: '', inFlight: false, missions: [], lastLoadedAt: '' };
 
 function saveCloudCfg() {
   try {
@@ -1184,6 +1212,35 @@ function saveCloudCfg() {
 
 function isCloudConfigured() {
   return Boolean(cloudCfg.url && cloudCfg.url.trim().startsWith('http') && cloudCfg.token && cloudCfg.token.trim());
+}
+
+function isScoutConfigured() {
+  return Boolean(cloudCfg.scoutUrl && cloudCfg.scoutUrl.trim().startsWith('http') && cloudCfg.scoutToken && cloudCfg.scoutToken.trim());
+}
+
+async function scoutRequest(payload, overrideCfg = null) {
+  const targetUrl = String((overrideCfg && overrideCfg.url) || cloudCfg.scoutUrl || '').trim();
+  const targetToken = String((overrideCfg && overrideCfg.token) || cloudCfg.scoutToken || '').trim();
+  if (!targetUrl.startsWith('http') || !targetToken) {
+    throw new Error('尚未設定外勤隨手拍 GAS 網址或存取密鑰');
+  }
+  const resp = await fetch(targetUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ ...(payload || {}), token: targetToken }),
+    redirect: 'follow',
+  });
+  const txt = await resp.text();
+  let json;
+  try {
+    json = JSON.parse(txt);
+  } catch (e) {
+    throw new Error(`隨手拍 API 回應非 JSON（HTTP ${resp.status}），請確認網址與部署權限`);
+  }
+  if (!resp.ok || json.ok === false) {
+    throw new Error(json.error || `隨手拍 API 錯誤（HTTP ${resp.status}）`);
+  }
+  return json;
 }
 
 function formatNowTimeShort() {
@@ -4452,14 +4509,21 @@ function openDataModal() {
           </button>
           <div class="text-right text-[11px] text-[var(--muted-foreground)] pr-1">待辦同步：<b id="c-last-cal-sync-val">${esc(cloudCfg.lastCalendarSyncAt || '尚未同步')}</b></div>
         </div>
+        <div class="space-y-1 pt-1 border-t border-[var(--card-border)]">
+          <button type="button" id="btn-open-scout-settings" class="w-full py-2 rounded-xl text-xs font-bold border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] flex items-center justify-between px-3">
+            <span>📸 外勤隨手拍連線設定（獨立 API）</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${isScoutConfigured() ? 'tint-success' : 'tint-muted'}">${isScoutConfigured() ? '已設定' : '未設定'}</span>
+          </button>
+          <div class="text-right text-[11px] text-[var(--muted-foreground)] pr-1">隨手拍同步：<b>${esc(cloudCfg.lastScoutSyncAt || '尚未同步')}</b></div>
+        </div>
         <div id="cloud-test-msg" class="hidden text-xs p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)]"></div>
 
         <!-- Collapsible Setup Guide + Copyable GAS Code -->
         <details class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 text-xs">
-          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">GAS設定與v1.1.8相容教學（沿用v1.1.7腳本）</summary>
+          <summary class="cursor-pointer font-bold text-[var(--primary)] select-none">GAS設定與v1.1.9相容教學（沿用v1.1.7腳本）</summary>
           <div class="mt-2.5 space-y-2 text-[var(--muted-foreground)] leading-relaxed">
             <div class="p-2.5 rounded-lg tint-warning border border-warning-soft text-[var(--foreground)]">
-              <b>ℹ v1.1.8 雲端相容說明：</b>若你已部署過 <b>v1.1.7 <code>Code.gs</code></b>，本次 v1.1.8 <b>無需重新部署 GAS</b>！若仍為舊版，請複製下方最新版 <code>Code.gs</code> 並執行「<b>部署 → 管理部署作業 → 建立新版本</b>」（啟用首次同步防覆蓋＋覆蓋前快照）。
+              <b>ℹ v1.1.9 雲端相容說明：</b>若你已部署過 <b>v1.1.7 <code>Code.gs</code></b>，本次 v1.1.9 <b>無需重新部署 GAS</b>！若仍為舊版，請複製下方最新版 <code>Code.gs</code> 並執行「<b>部署 → 管理部署作業 → 建立新版本</b>」（啟用首次同步防覆蓋＋覆蓋前快照）。
             </div>
             <ol class="list-decimal pl-4 space-y-1">
               <li>打開 <a href="https://script.google.com/" target="_blank" rel="noopener noreferrer" class="text-[var(--primary)] font-semibold underline">script.google.com</a>（登入你的 Google 帳號）→ 進入既有專案（或點「新專案」）。</li>
@@ -4716,6 +4780,13 @@ function openDataModal() {
     syncCfgFromInputs();
     openMasterExcelSyncModal();
   };
+  const scoutCfgBtn = document.getElementById('btn-open-scout-settings');
+  if (scoutCfgBtn) {
+    scoutCfgBtn.onclick = () => {
+      syncCfgFromInputs();
+      openScoutSettingsModal(() => openCloudDataModal());
+    };
+  }
 
   document.getElementById('btn-export').onclick = () => {
     const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
@@ -4758,7 +4829,7 @@ function openDataModal() {
     ui.selectedHouseId = db.houses[0]?.id || null;
     ui.selectedCommId = db.communities[0]?.id || null;
     ui.selectedContactId = db.contacts[0]?.id || null;
-    closeModal(); persist('已還原 v1.1.8 示範資料庫'); render();
+    closeModal(); persist('已還原 v1.1.9 示範資料庫'); render();
   };
   const lockBtn = document.getElementById('btn-lock-device');
   if (lockBtn) {
@@ -8138,3 +8209,321 @@ function openReportShareModal(r, onBackToReport) {
 
   refreshShares();
 }
+
+// =========================================================================
+// 12. 外勤隨手拍（cclin-field-scout）單向拉取＋回標串接（v1.1.9）
+// 規則：僅存純文字摘要與 Google Drive 連結；絕不寫入 Base64 至 CRM JSON
+// =========================================================================
+const SCOUT_STATUS_FILTERS = ['待轉入', '可開發', '待查證', '待補拍', '已轉CRM', '全部'];
+const SCOUT_TYPE_FILTERS = ['全部', '屋主自售', '同業看板', '招租', '整合公告', '現場觀察'];
+
+function toScoutLineArray(val) {
+  if (Array.isArray(val)) {
+    return val.map((x) => {
+      if (x && typeof x === 'object') return String(x.text || x.label || x.title || x.value || '').trim();
+      return String(x || '').trim();
+    }).filter(Boolean);
+  }
+  const s = String(val || '').trim();
+  if (!s) return [];
+  return s.split(/[\n；;]+/).map((x) => x.replace(/^[•\-*\d.、\s]+/, '').trim()).filter(Boolean);
+}
+
+function normalizeScoutSourceType(rawType) {
+  const t = String(rawType || '').trim();
+  if (!t) return '現場觀察';
+  if (/屋主|自售/.test(t)) return '屋主自售';
+  if (/同業|仲介|看板|紅布條/.test(t)) return '同業看板';
+  if (/租|招租|店租/.test(t)) return '招租';
+  if (/整合|都更|危老|公告|管委會|建商/.test(t)) return '整合公告';
+  if (/現場|觀察|街道|門牌|外觀/.test(t)) return '現場觀察';
+  return t;
+}
+
+function normalizeScoutStatus(rawStatus, crmRefId = '') {
+  const s = String(rawStatus || '').trim();
+  const sl = s.toLowerCase();
+  if (crmRefId || sl === 'imported_to_crm' || sl === 'imported' || s === '已轉CRM' || s === '已轉入') return '已轉CRM';
+  if (sl === 'skipped' || sl === 'archived' || sl === 'ignored' || s === '略過' || s === '已略過') return '略過';
+  if (sl === 'actionable' || sl === 'ready' || sl === 'develop' || s === '可開發') return '可開發';
+  if (sl === 'verify' || sl === 'needs_verify' || sl === 'pending_verify' || s === '待查證') return '待查證';
+  if (sl === 'retake' || sl === 'needs_photo' || sl === 'incomplete' || s === '待補拍') return '待補拍';
+  return s || '待查證';
+}
+
+function sanitizeScoutRemoteUrl(u) {
+  const s = String(u || '').trim();
+  if (!s) return '';
+  if (/^data:/i.test(s)) return ''; // 嚴格阻擋 Base64 寫入或暫存
+  if (/^https?:\/\//i.test(s)) return s;
+  return '';
+}
+
+function sanitizeScoutPhotoThumb(u) {
+  const s = String(u || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  // microThumb 僅允許小於 40KB 的顯示縮圖，且絕不寫入 db
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(s) && s.length < 40000) return s;
+  return '';
+}
+
+function normalizeScoutMission(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || raw.missionId || '').trim();
+  const missionId = String(raw.missionId || raw.id || '').trim();
+  if (!id && !missionId) return null;
+
+  const fa = (raw.fieldAnalysis && typeof raw.fieldAnalysis === 'object') ? raw.fieldAnalysis : null;
+  const facts = toScoutLineArray(fa ? fa.facts : raw.sceneSignals);
+  const leads = toScoutLineArray(fa ? fa.leads : raw.agentAngle);
+  const toVerify = toScoutLineArray(fa ? fa.toVerify : (raw.nextCheck || raw.missingItems));
+  const usedLegacyAnalysis = !fa && (facts.length > 0 || leads.length > 0 || toVerify.length > 0);
+
+  const phones = [];
+  const pushPhone = (p) => {
+    const s = String(p || '').trim();
+    if (s && !phones.includes(s)) phones.push(s);
+  };
+  if (Array.isArray(raw.phones)) raw.phones.forEach(pushPhone);
+  pushPhone(raw.phone);
+  pushPhone(raw.contactPhone);
+
+  const rawDate = String(raw.date || raw.capturedAt || raw.createdAt || raw.updatedAt || '').trim();
+  const dateShort = rawDate.slice(0, 10).replace(/\//g, '-');
+  const rawType = raw.sourceType || raw.type || raw.category || '';
+  const type = normalizeScoutSourceType(rawType);
+  const crmRefId = String(raw.crmRefId || raw.importedRefId || '').trim();
+  const status = normalizeScoutStatus(raw.status, crmRefId);
+  const primaryLocation = String(raw.primaryLocation || raw.address || raw.location || raw.road || '').trim();
+  const brand = String(raw.brand || raw.company || raw.agency || '').trim();
+  const contactName = String(raw.contactName || raw.ownerName || '').trim();
+  const rawText = String(raw.rawText || raw.ocrText || raw.signText || raw.transcript || '').trim();
+  const summary = String(raw.summary || raw.note || raw.memo || '').trim();
+  const title = String(raw.title || primaryLocation || brand || `${type} ${missionId}`).trim();
+  const folderUrl = sanitizeScoutRemoteUrl(raw.folderUrl || raw.driveFolderUrl || '');
+  const locationSource = String(raw.locationSource || '').trim().toLowerCase();
+  const locationVerified = raw.locationVerified === undefined ? (locationSource !== 'gps') : Boolean(raw.locationVerified);
+
+  const photos = (Array.isArray(raw.photos) ? raw.photos : []).map((p, idx) => {
+    if (!p || typeof p !== 'object') return null;
+    const fileUrl = sanitizeScoutRemoteUrl(p.fileUrl || p.url || p.driveUrl || p.viewUrl || '');
+    const thumb = sanitizeScoutPhotoThumb(p.microThumb || p.thumbnailUrl || p.thumbUrl || '');
+    const role = String(p.role || p.tag || p.label || `照片${idx + 1}`).trim();
+    const name = String(p.name || p.fileName || `${role}`).trim();
+    if (!fileUrl && !thumb) return null;
+    return { fileUrl, thumb, role, name };
+  }).filter(Boolean);
+
+  return {
+    id: id || missionId,
+    missionId: missionId || id,
+    date: dateShort,
+    capturedAt: rawDate,
+    title,
+    type,
+    rawType: String(rawType || '').trim(),
+    status,
+    rawStatus: String(raw.status || '').trim(),
+    crmRefId,
+    phone: phones[0] || '',
+    phones,
+    brand,
+    contactName,
+    primaryLocation,
+    city: String(raw.city || '').trim(),
+    district: String(raw.district || '').trim(),
+    road: String(raw.road || '').trim(),
+    rawText,
+    summary,
+    folderUrl,
+    locationSource,
+    locationVerified,
+    gps: (raw.gps && typeof raw.gps === 'object') ? { lat: Number(raw.gps.lat) || null, lng: Number(raw.gps.lng) || null } : null,
+    photos,
+    fieldAnalysis: { facts, leads, toVerify, usedLegacy: usedLegacyAnalysis },
+    priceHint: String(raw.priceHint || raw.priceText || raw.price || '').trim(),
+    sizeHint: String(raw.sizeHint || raw.sizeText || raw.size || '').trim(),
+  };
+}
+
+function extractScoutMissionRows(resp) {
+  if (!resp || typeof resp !== 'object') return [];
+  if (Array.isArray(resp.missions)) return resp.missions;
+  if (Array.isArray(resp.items)) return resp.items;
+  if (Array.isArray(resp.rows)) return resp.rows;
+  if (Array.isArray(resp.data)) return resp.data;
+  if (resp.data && Array.isArray(resp.data.missions)) return resp.data.missions;
+  if (resp.data && Array.isArray(resp.data.items)) return resp.data.items;
+  return [];
+}
+
+async function fetchScoutMissions(opts = {}) {
+  const { silent = false } = opts;
+  if (!isScoutConfigured()) {
+    scoutState.status = 'unconfigured';
+    scoutState.message = '尚未設定外勤隨手拍連線';
+    if (!silent) showToast('請先點「⚙ 連線設定」填入隨手拍 GAS 網址與密鑰');
+    return { ok: false, reason: 'unconfigured' };
+  }
+  if (scoutState.inFlight) return { ok: false, reason: 'busy' };
+  scoutState.inFlight = true;
+  scoutState.status = 'loading';
+  scoutState.message = '同步中...';
+  if (typeof render === 'function' && ui.tab === 'dev' && ui.devSub === 'scout') render();
+
+  try {
+    let resp;
+    try {
+      resp = await scoutRequest({ action: 'listMissionsPage', page: 1, pageSize: 200, limit: 200 });
+    } catch (firstErr) {
+      const msg = String(firstErr?.message || '');
+      if (/unknown|unsupported|action|找不到|不支援|未知/i.test(msg)) {
+        resp = await scoutRequest({ action: 'listMissions' });
+      } else {
+        throw firstErr;
+      }
+    }
+    const rawRows = extractScoutMissionRows(resp);
+    const normalized = rawRows.map(normalizeScoutMission).filter(Boolean);
+    // 預設依日期／時間新到舊排列
+    normalized.sort((a, b) => String(b.capturedAt || b.date || b.missionId).localeCompare(String(a.capturedAt || a.date || a.missionId)));
+    scoutState.missions = normalized;
+    scoutState.status = 'ready';
+    scoutState.message = '';
+    const stamp = `${todayStr()} ${formatNowTimeShort()}`;
+    scoutState.lastLoadedAt = stamp;
+    cloudCfg.lastScoutSyncAt = stamp;
+    saveCloudCfg();
+    if (!silent) showToast(`✓ 已同步隨手拍 ${normalized.length} 筆任務`);
+    if (typeof render === 'function' && ui.tab === 'dev' && ui.devSub === 'scout') render();
+    return { ok: true, count: normalized.length };
+  } catch (err) {
+    scoutState.status = 'error';
+    scoutState.message = err?.message || '隨手拍同步失敗';
+    if (!silent) showToast(`隨手拍同步失敗：${scoutState.message}`);
+    if (typeof render === 'function' && ui.tab === 'dev' && ui.devSub === 'scout') render();
+    return { ok: false, error: scoutState.message };
+  } finally {
+    scoutState.inFlight = false;
+  }
+}
+
+async function markScoutMissionImported(id, crmRefId) {
+  const targetId = String(id || '').trim();
+  if (!targetId || !isScoutConfigured()) return { ok: false, skipped: true };
+  try {
+    await scoutRequest({ action: 'markImported', id: targetId, crmRefId: String(crmRefId || '').trim() });
+    // 同步更新記憶體狀態
+    const m = scoutState.missions.find((x) => x.id === targetId || x.missionId === targetId);
+    if (m) {
+      m.status = '已轉CRM';
+      m.rawStatus = 'imported_to_crm';
+      m.crmRefId = String(crmRefId || '').trim();
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+function openScoutSettingsModal(onBack = null) {
+  openModal(`
+    <div class="space-y-4">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 class="font-bold text-base">⚙ 外勤隨手拍連線設定</h3>
+          <div class="text-[11px] text-[var(--muted-foreground)] mt-0.5">與 CRM 雲端完全分離，僅存於此裝置本機</div>
+        </div>
+        <button type="button" data-close="1" class="px-2.5 py-1 rounded-lg border border-[var(--border)] text-xs">✕</button>
+      </div>
+
+      <div class="space-y-2.5 text-xs">
+        <label class="block space-y-1">
+          <span class="font-semibold">隨手拍 GAS 網址（scoutUrl）</span>
+          <input id="sc-url" type="password" autocomplete="off" placeholder="https://script.google.com/macros/s/....../exec" value="${esc(cloudCfg.scoutUrl || '')}" />
+        </label>
+        <label class="block space-y-1">
+          <span class="font-semibold">外勤存取密鑰（scoutToken）</span>
+          <input id="sc-token" type="password" autocomplete="off" placeholder="輸入隨手拍 SECRET_TOKEN" value="${esc(cloudCfg.scoutToken || '')}" />
+        </label>
+        <label class="block space-y-1">
+          <span class="font-semibold">隨手拍 PWA 網址（scoutAppUrl，供「今日」一鍵開啟）</span>
+          <input id="sc-app-url" type="url" autocomplete="off" placeholder="https://你的帳號.github.io/cclin-field-scout/" value="${esc(cloudCfg.scoutAppUrl || '')}" />
+        </label>
+      </div>
+
+      <div class="text-[11px] p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)] space-y-0.5">
+        <div>• 單向拉取（Pull-only）＋ <code>markImported</code> 回標，不寫回其他狀態。</div>
+        <div>• 照片僅存 Google Drive 連結與輕量摘要，絕不將 Base64 寫入 CRM 備份。</div>
+        <div>• 上次同步：<b>${esc(cloudCfg.lastScoutSyncAt || '尚未同步')}</b></div>
+      </div>
+
+      <div id="sc-test-msg" class="hidden text-xs p-2.5 rounded-xl border"></div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--card-border)]">
+        <div class="flex items-center gap-1.5">
+          ${onBack ? `<button type="button" id="btn-sc-back" class="px-3 py-2 rounded-xl text-xs font-semibold border border-[var(--border)] hover:border-[var(--primary)]">← 返回</button>` : ''}
+          ${isScoutConfigured() ? `<button type="button" id="btn-sc-clear" class="px-3 py-2 rounded-xl text-xs font-semibold btn-danger-outline">清除設定</button>` : ''}
+        </div>
+        <div class="flex items-center gap-1.5 ml-auto">
+          <button type="button" id="btn-sc-save-test" class="px-4 py-2 rounded-xl text-xs font-bold btn-primary">儲存並測試連線</button>
+        </div>
+      </div>
+    </div>
+  `);
+
+  const urlEl = document.getElementById('sc-url');
+  const tokEl = document.getElementById('sc-token');
+  const appEl = document.getElementById('sc-app-url');
+  const msgEl = document.getElementById('sc-test-msg');
+
+  const backBtn = document.getElementById('btn-sc-back');
+  if (backBtn && onBack) backBtn.onclick = () => onBack();
+
+  const clearBtn = document.getElementById('btn-sc-clear');
+  if (clearBtn) {
+    clearBtn.onclick = () => {
+      cloudCfg.scoutUrl = '';
+      cloudCfg.scoutToken = '';
+      cloudCfg.scoutAppUrl = '';
+      saveCloudCfg();
+      scoutState = { status: 'idle', message: '', inFlight: false, missions: [], lastLoadedAt: '' };
+      showToast('已清除隨手拍本機連線設定');
+      if (onBack) onBack(); else closeModal();
+      if (typeof render === 'function') render();
+    };
+  }
+
+  document.getElementById('btn-sc-save-test').onclick = async () => {
+    cloudCfg.scoutUrl = urlEl.value.trim();
+    cloudCfg.scoutToken = tokEl.value.trim();
+    cloudCfg.scoutAppUrl = appEl.value.trim();
+    saveCloudCfg();
+
+    msgEl.classList.remove('hidden');
+    if (!isScoutConfigured()) {
+      msgEl.className = 'text-xs p-2.5 rounded-xl tint-warning border border-warning-soft';
+      msgEl.textContent = '已儲存（若需拉取任務，請完整填寫 GAS 網址與密鑰）。';
+      if (typeof render === 'function') render();
+      return;
+    }
+
+    msgEl.className = 'text-xs p-2.5 rounded-xl bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]';
+    msgEl.textContent = '正在連線測試外勤隨手拍 API...';
+    try {
+      const res = await scoutRequest({ action: 'ping' });
+      msgEl.className = 'text-xs p-2.5 rounded-xl tint-success border border-primary-soft font-semibold';
+      msgEl.textContent = `✓ 連線成功！${res.version ? `版本 ${res.version}` : '外勤隨手拍 API 可正常存取'}`;
+      showToast('✓ 隨手拍連線設定已儲存');
+      if (typeof render === 'function') render();
+      if (ui.tab === 'dev' && ui.devSub === 'scout') {
+        fetchScoutMissions({ silent: true });
+      }
+    } catch (err) {
+      msgEl.className = 'text-xs p-2.5 rounded-xl tint-error border border-error-soft';
+      msgEl.textContent = `設定已儲存，但測試未通過：${err?.message || '請確認網址、密鑰與部署權限'}`;
+    }
+  };
+}
+
