@@ -8220,7 +8220,17 @@ const SCOUT_TYPE_FILTERS = ['全部', '屋主自售', '同業看板', '招租', 
 function toScoutLineArray(val) {
   if (Array.isArray(val)) {
     return val.map((x) => {
-      if (x && typeof x === 'object') return String(x.text || x.label || x.title || x.value || '').trim();
+      if (x && typeof x === 'object') {
+        const text = String(x.content || x.text || x.label || x.title || x.value || x.summary || x.statement || x.claim || '').trim();
+        if (!text) return '';
+        const pids = Array.isArray(x.photoIds)
+          ? x.photoIds.map((p) => String(p || '').trim()).filter(Boolean)
+          : [];
+        if (pids.length > 0 && !pids.every((p) => text.includes(p))) {
+          return `${text} [${pids.join(', ')}]`;
+        }
+        return text;
+      }
       return String(x || '').trim();
     }).filter(Boolean);
   }
@@ -8263,8 +8273,8 @@ function sanitizeScoutPhotoThumb(u) {
   const s = String(u || '').trim();
   if (!s) return '';
   if (/^https?:\/\//i.test(s)) return s;
-  // microThumb 僅允許小於 40KB 的顯示縮圖，且絕不寫入 db
-  if (/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(s) && s.length < 40000) return s;
+  // microThumb 僅允許小於 60,000 字元的顯示縮圖（約 45KB 圖片），且絕不寫入 db
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(s) && s.length < 60000) return s;
   return '';
 }
 
@@ -8275,9 +8285,16 @@ function normalizeScoutMission(raw) {
   if (!id && !missionId) return null;
 
   const fa = (raw.fieldAnalysis && typeof raw.fieldAnalysis === 'object') ? raw.fieldAnalysis : null;
-  const facts = toScoutLineArray(fa ? fa.facts : raw.sceneSignals);
-  const leads = toScoutLineArray(fa ? fa.leads : raw.agentAngle);
-  const toVerify = toScoutLineArray(fa ? fa.toVerify : (raw.nextCheck || raw.missingItems));
+  const faFacts = fa ? toScoutLineArray(fa.facts) : [];
+  const faLeads = fa ? toScoutLineArray(fa.leads) : [];
+  const faToVerify = fa ? toScoutLineArray(fa.toVerify) : [];
+  const facts = faFacts.length ? faFacts : toScoutLineArray(raw.sceneSignals);
+  const leads = faLeads.length ? faLeads : toScoutLineArray(raw.agentAngle);
+  const toVerify = faToVerify.length ? faToVerify : toScoutLineArray(raw.nextCheck || raw.missingItems);
+  const discovery = String(fa?.discovery || '').trim();
+  const suggestedActions = fa ? toScoutLineArray(fa.suggestedActions) : [];
+  const analysisStatus = String(fa?.analysisStatus || '').trim();
+  const analyzedAt = String(fa?.analyzedAt || '').trim();
   const usedLegacyAnalysis = !fa && (facts.length > 0 || leads.length > 0 || toVerify.length > 0);
 
   const phones = [];
@@ -8341,7 +8358,7 @@ function normalizeScoutMission(raw) {
     locationVerified,
     gps: (raw.gps && typeof raw.gps === 'object') ? { lat: Number(raw.gps.lat) || null, lng: Number(raw.gps.lng) || null } : null,
     photos,
-    fieldAnalysis: { facts, leads, toVerify, usedLegacy: usedLegacyAnalysis },
+    fieldAnalysis: { facts, leads, toVerify, discovery, suggestedActions, analysisStatus, analyzedAt, usedLegacy: usedLegacyAnalysis },
     priceHint: String(raw.priceHint || raw.priceText || raw.price || '').trim(),
     sizeHint: String(raw.sizeHint || raw.sizeText || raw.size || '').trim(),
   };

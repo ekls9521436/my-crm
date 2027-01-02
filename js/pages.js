@@ -4719,8 +4719,11 @@ function buildScoutActivityNote(mission, modeLabel = '關聯隨手拍') {
   if (mission.brand || mission.phone) {
     lines.push(`看板聯絡：${[mission.brand, mission.contactName, mission.phone].filter(Boolean).join(' ')}`);
   }
-  const summaryText = mission.summary || (mission.fieldAnalysis?.facts?.[0] || '') || (mission.rawText || '').slice(0, 120);
+  const summaryText = mission.fieldAnalysis?.discovery || mission.summary || (mission.fieldAnalysis?.facts?.[0] || '') || (mission.rawText || '').slice(0, 120);
   if (summaryText) lines.push(`摘要：${summaryText}`);
+  if (mission.fieldAnalysis?.suggestedActions?.length) {
+    lines.push(`建議行動：${mission.fieldAnalysis.suggestedActions.join('、')}`);
+  }
   if (mission.folderUrl) lines.push(`照片資料夾：${mission.folderUrl}`);
   return lines.join('\n');
 }
@@ -5540,6 +5543,12 @@ function renderScoutPanel() {
             ` : ''}
 
             <!-- AI 三層情報檢視 -->
+            ${sel.fieldAnalysis.discovery ? `
+              <div class="p-3 rounded-xl tint-primary border border-primary-soft text-xs space-y-1">
+                <div class="font-bold text-[var(--primary)]">整組發現摘要</div>
+                <div class="text-[var(--foreground)] leading-relaxed">${esc(sel.fieldAnalysis.discovery)}</div>
+              </div>
+            ` : ''}
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
               <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] space-y-1.5">
                 <div class="font-bold text-[var(--primary)]">現場事實</div>
@@ -5560,6 +5569,12 @@ function renderScoutPanel() {
                   : `<div class="text-[var(--muted-foreground)]">無</div>`}
               </div>
             </div>
+            ${sel.fieldAnalysis.suggestedActions && sel.fieldAnalysis.suggestedActions.length ? `
+              <div class="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs space-y-1">
+                <div class="font-bold text-[var(--foreground)]">建議後續行動</div>
+                <ul class="list-disc pl-4 space-y-0.5 text-[var(--foreground)]">${sel.fieldAnalysis.suggestedActions.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+              </div>
+            ` : ''}
             ${sel.fieldAnalysis.usedLegacy ? `<div class="text-[10px] text-[var(--muted-foreground)]">（向下相容舊版欄位顯示）</div>` : ''}
 
             ${sel.rawText || sel.summary ? `
